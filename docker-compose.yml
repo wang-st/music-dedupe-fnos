@@ -5,7 +5,7 @@ services:
     # build: .
     container_name: music-dedupe
     ports:
-      - "8080:8080"
+      - "18080:8080"
     volumes:
       # ↑↑↑ 改成你自己的音乐目录。必须可写（不要加 :ro），否则删不掉文件
       - /path/to/your/music:/music

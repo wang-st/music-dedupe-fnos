@@ -35,17 +35,43 @@ The UI and docs are in Chinese. Open an issue if you want them translated.
 
 ### Docker 部署
 
+新建一个 `docker-compose.yml`，内容如下（**把音乐目录换成你自己的**）：
+
+```yaml
+services:
+  music-dedupe:
+    image: jackwang009/music-dedupe:latest
+    container_name: music-dedupe
+    ports:
+      - "18080:8080"
+    volumes:
+      - /path/to/your/music:/music   # ← 改成你自己的音乐目录，必须可写
+      - ./data:/data                 # 索引、回收站、封面缓存
+    environment:
+      THRESHOLD: "0.22"
+      SCAN_JOBS: "8"
+      SCAN_ON_START: "0"
+      # 公网访问务必设 AUTH_TOKEN（openssl rand -hex 16）
+      # AUTH_TOKEN: "换成你自己的随机串"
+    # 文件权限不对就取消注释，改成你的 uid
+    # user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+```
+
+然后：
+
 ```bash
-# 1. 下载 docker-compose.yml，把里面的音乐目录改成你自己的
-# 2. 启动
 docker compose up -d
 ```
 
-首次运行会自动从 Docker Hub 拉取镜像。打开 <http://localhost:8080>，点右上角「开始扫描」。
+打开 <http://localhost:18080>，点右上角「开始扫描」。
 
-要能删文件，音乐目录必须是**可写挂载**（不要加 `:ro`）。权限不对的话取消 `user: "1000:1000"` 那行的注释，改成你自己的 uid。
-
-**部署到 NAS**：飞牛 fnOS 用 `docker-compose.fnos.yml`（路径、权限、资源限制都预设好了），详见 [docs/fnos.md](docs/fnos.md)。群晖 / 威联通同理，把路径换成对应的共享文件夹即可。
+**部署到 NAS**：飞牛 fnOS 用仓库里的 `docker-compose.fnos.yml`（路径、权限、资源限制都预设好了），详见 [docs/fnos.md](docs/fnos.md)。群晖 / 威联通同理，把路径换成对应的共享文件夹即可。
 
 ### 不用 Docker
 
@@ -53,12 +79,8 @@ docker compose up -d
 
 ```bash
 pip install numpy
-MUSIC_DIRS=~/Music DATA_DIR=./data PORT=8080 python -m app.server
+MUSIC_DIRS=~/Music DATA_DIR=./data PORT=18080 python -m app.server
 ```
-
-**部署到 NAS**：飞牛 fnOS 的完整步骤见 [docs/fnos.md](docs/fnos.md)（含路径怎么找、权限怎么配、扫描要多久）。群晖 / 威联通同理，把路径换成对应的共享文件夹即可。
-
-> 在 Apple Silicon 上构建的镜像是 arm64 的，**不能直接搬到 x86 的 NAS 上**。要么在 NAS 上构建，要么用 `./build-amd64.sh` 交叉构建后 `docker load`。
 
 ## 它怎么判断「是同一首」
 
@@ -188,7 +210,7 @@ python -m app.cli --data ./data settings --set max_offset=120 --set dur_toleranc
 
 **安全**：没有账号体系，删除接口是裸的。只在内网用；要暴露出去就设 `AUTH_TOKEN`，或者放在带认证的反向代理后面。
 
-设了 `AUTH_TOKEN` 之后，第一次用 `http://地址:8080/?token=你的串` 打开，令牌会存进浏览器的 localStorage 并从地址栏抹掉，之后直接访问即可。试听和封面走查询串传令牌（`<audio>` 标签没法带自定义请求头）。
+设了 `AUTH_TOKEN` 之后，第一次用 `http://地址:18080/?token=你的串` 打开，令牌会存进浏览器的 localStorage 并从地址栏抹掉，之后直接访问即可。试听和封面走查询串传令牌（`<audio>` 标签没法带自定义请求头）。
 
 ## 升级和数据持久化
 
