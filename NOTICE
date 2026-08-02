@@ -1,0 +1,13 @@
+music-dedupe 本身按 MIT 许可发布，见 LICENSE。
+
+关于 FFmpeg
+-----------
+本项目通过子进程调用 ffmpeg / ffprobe，不链接其代码、不修改其源码。
+但发布的 Docker 镜像里**打包了** Alpine 仓库的 ffmpeg 二进制，
+该二进制按 LGPL-2.1+（部分构建选项下为 GPL-2.0+）授权。
+
+也就是说：
+  · 只使用源码（自己装 ffmpeg）→ 只受 MIT 约束
+  · 分发本项目的 Docker 镜像 → 需要一并遵守其中 ffmpeg 的许可要求
+
+FFmpeg 的许可与源码：https://ffmpeg.org/legal.html

@@ -1,0 +1,4 @@
+fatal: the -a, and -r, options to 'git branch' do not take a branch name.
+Did you mean to use: -a|-r --list <pattern>?
+fatal: the -a, and -r, options to 'git branch' do not take a branch name.
+Did you mean to use: -a|-r --list <pattern>?

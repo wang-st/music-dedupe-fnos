@@ -1,0 +1,30 @@
+services:
+  music-dedupe:
+    image: jackwang009/music-dedupe:latest
+    # 要自己构建就把上面 image 注释掉，取消下面 build 这行
+    # build: .
+    container_name: music-dedupe
+    ports:
+      - "8080:8080"
+    volumes:
+      # ↑↑↑ 改成你自己的音乐目录。必须可写（不要加 :ro），否则删不掉文件
+      - /path/to/your/music:/music
+      # 索引库、回收站、封面缓存
+      - ./data:/data
+    environment:
+      # 默认阈值（误码率上限，0.22 ≈ 相似率 56%）。页面上可以随时调
+      THRESHOLD: "0.22"
+      # 并行解码数，一般设成 CPU 核数
+      SCAN_JOBS: "8"
+      # 启动时自动扫一次。设为 1 开启
+      SCAN_ON_START: "0"
+      # 从公网访问的话务必设一个随机串（openssl rand -hex 16）
+      # AUTH_TOKEN: "换成你自己的随机串"
+    # 文件权限不对的话取消注释，改成你宿主机上的 uid
+    # user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped

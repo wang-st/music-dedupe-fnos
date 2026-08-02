@@ -1,0 +1,64 @@
+# 飞牛 fnOS 用的 compose 文件
+#
+# 用法：把整个项目目录传到飞牛上（比如 /vol1/docker/music-dedupe/），然后
+#   cd /vol1/docker/music-dedupe
+#   docker compose -f docker-compose.fnos.yml up -d --build
+#
+# 部署细节见 docs/fnos.md
+
+services:
+  music-dedupe:
+    image: jackwang009/music-dedupe:latest
+    # 要自己构建就把上面 image 注释掉，取消下面两行
+    # build: .
+    # image: music-dedupe:local
+    container_name: music-dedupe
+
+    ports:
+      # 左边是飞牛上的端口，被占了就换一个（比如 18080:8080）
+      - "8080:8080"
+
+    volumes:
+      # ↓↓↓ 改成你自己的音乐目录。飞牛的存储空间挂在 /vol1、/vol2…
+      #     共享文件夹就是 /vol1/<共享文件夹名>
+      #     不确定的话 SSH 上去执行：ls /vol1
+      #
+      #     必须可写（不要加 :ro），否则删不掉文件
+      - /vol1/音乐:/music
+
+      # 索引库和回收站。放在 docker 目录下方便备份
+      - ./data:/data
+
+    environment:
+      TZ: Asia/Shanghai
+
+      # NAS 的 CPU 一般不强，设成物理核心数就行，别超
+      SCAN_JOBS: "4"
+
+      # 强烈建议设一个：飞牛可能开了外网访问，而这个服务能删你的文件
+      # 生成一串随机的：openssl rand -hex 16
+      # AUTH_TOKEN: "换成你自己的随机串"
+
+      # 删除默认是移入回收站（/data/trash，可恢复）；
+      # 页面上也能选「永久删除」，那是直接从磁盘删，没有后悔药
+
+      # 启动时自动扫一次。第一次部署建议保持 0，手动点扫描好观察进度
+      SCAN_ON_START: "0"
+
+    # 用你自己的账号身份跑，删除和新建文件的属主才对得上。
+    # SSH 上去执行 id 看自己的 uid:gid，飞牛第一个用户通常是 1000:1000
+    user: "1000:1000"
+
+    # NAS 上还要跑别的服务，限制一下别把 CPU 吃满
+    # 想扫得快就把这两行注释掉
+    cpus: "3.0"
+    mem_limit: 2g
+
+    # 容器安全加固：只读根文件系统 + 禁止提权
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp                                      # ffmpeg 需要临时目录
+
+    restart: unless-stopped
