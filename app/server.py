@@ -21,6 +21,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import settings as settings_mod
+from .folders import FolderAccess, FolderError, resolve_scan_roots, within_roots
 from .scanner import Scanner, build_groups
 from .store import Store
 
@@ -62,14 +63,27 @@ def _empty_job() -> dict:
 
 
 class App:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, folders: FolderAccess | None = None):
         self.cfg = cfg
         self.store = Store(os.path.join(cfg.data_dir, "index.db"))
-        self.scanner = Scanner(self.store, cfg.roots)
+        self.folders = folders or FolderAccess(cfg.roots)
+        selected = self.store.get_meta("scan_roots")
+        self.scanner = Scanner(self.store, json.loads(selected) if selected else cfg.roots)
         self.job_lock = threading.Lock()
         self.job = _empty_job()
         # 抽封面最多同时跑这么多个 ffmpeg，剩下的排队
         self.cover_slots = threading.Semaphore(2)
+
+    def start_scan(self, roots, full=False):
+        if self.scanner.snapshot()["running"]:
+            return False
+        allowed = self.folders.allowed_roots()
+        selected = resolve_scan_roots(roots, allowed)
+        if not self.scanner.start(full=full, roots=selected):
+            return False
+        self.cfg.roots = allowed
+        self.store.set_meta("scan_roots", json.dumps(selected))
+        return True
 
     def under_roots(self, path: str) -> bool:
         """所有文件操作都必须先过这一关，防止越权碰到音乐目录之外的东西。"""
@@ -252,7 +266,8 @@ class App:
         except OSError as exc:
             return 0, str(exc)
         if row.get("track_id"):
-            self.store.set_present(row["track_id"], True, dest)
+            in_scope = within_roots(os.path.realpath(dest), self.scanner.roots)
+            self.store.set_present(row["track_id"], in_scope, dest)
         self.store.pop_trash([trash_id])
         return row["size"], None
 
@@ -379,6 +394,8 @@ def make_handler(app: App):
                 route()
             except (BrokenPipeError, ConnectionResetError):
                 pass                        # 客户端自己走了，正常现象
+            except FolderError as exc:
+                self.send_json({"error": str(exc)}, exc.status)
             except Exception as exc:
                 self.log_error("%s: %s", type(exc).__name__, exc)
                 with contextlib.suppress(OSError):
@@ -400,9 +417,8 @@ def make_handler(app: App):
 
             if path == "/api/config":
                 return self.send_json({
-                    # 这几项只能由部署方通过环境变量决定，页面上改不了 ——
-                    # 音乐目录要是能在页面上改，等于开放了任意路径访问
-                    "roots": cfg.roots,
+                    "roots": app.scanner.roots,
+                    "folderPicker": "fnos" if app.folders.provider else "local",
                     "dataDir": cfg.data_dir,
                     "authRequired": bool(cfg.token),
                     "cpuCount": os.cpu_count() or 0,
@@ -419,11 +435,16 @@ def make_handler(app: App):
                 s["stats"] = app.store.stats()
                 return self.send_json(s)
 
+            if path == "/api/folders":
+                folders = app.folders.browse((query.get("path") or [""])[0], app.scanner.roots)
+                cfg.roots = folders["allowedRoots"]
+                return self.send_json(folders)
+
             if path == "/api/groups":
                 saved = settings_mod.load(app.store)
                 th = self.num(query, "threshold", saved["threshold"],
                               lo=0.0, hi=float(saved["ceiling"]))
-                groups = build_groups(app.store, th)
+                groups = build_groups(app.store, th, sort=(query.get("sort") or ["newest"])[0])
                 # 大库能有几千组、几万个条目，一次全塞给浏览器它就卡死了；
                 # 扫描期间前端还每 4 秒拉一次，那是几 MB 的来回。
                 page = self.num(query, "page", 1, lo=1, cast=int)
@@ -471,7 +492,7 @@ def make_handler(app: App):
             body = self.read_json()
 
             if path == "/api/scan":
-                ok = app.scanner.start(full=bool(body.get("full")))
+                ok = app.start_scan(roots=body.get("roots", app.scanner.roots), full=bool(body.get("full")))
                 return self.send_json({"started": ok} if ok
                                       else {"started": False, "error": "已经在扫描中"})
 
@@ -669,7 +690,10 @@ def main():
     print(f"  回收站: {cfg.trash_dir}（页面上也可以选择永久删除，不进回收站）",
           flush=True)
     if os.environ.get("SCAN_ON_START", "").lower() in ("1", "true", "yes"):
-        app.scanner.start()
+        try:
+            app.start_scan(app.scanner.roots)
+        except FolderError as exc:
+            print(f"跳过自动扫描：{exc}", flush=True)
     with contextlib.suppress(KeyboardInterrupt):
         httpd.serve_forever()
 

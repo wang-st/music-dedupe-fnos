@@ -3,28 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>音乐查重</title>
+<title>音乐去重</title>
 <style>
 :root{
-  --bg:#f6f7f9; --panel:#fff; --line:#e3e6ea; --fg:#1b1f24; --dim:#6b7280;
-  --accent:#2563eb; --accent-fg:#fff; --danger:#dc2626; --warn:#b45309;
-  --ok:#059669; --chip:#eef1f5; --shadow:0 1px 2px rgba(0,0,0,.05),0 4px 12px rgba(0,0,0,.04);
+  --bg:#f6f6fc; --panel:#fff; --line:#e8e7f0; --fg:#242238; --dim:#807d93;
+  --accent:#7155e8; --accent-fg:#fff; --danger:#df526b; --warn:#ad741a;
+  --ok:#229b83; --chip:#f1eff9; --shadow:0 4px 24px rgba(49,35,100,.045);
 }
 @media (prefers-color-scheme:dark){
   :root{
-    --bg:#14171a; --panel:#1c2024; --line:#2b3138; --fg:#e6e9ed; --dim:#9aa3ad;
-    --accent:#3b82f6; --danger:#f87171; --warn:#fbbf24; --ok:#34d399;
-    --chip:#252b31; --shadow:0 1px 2px rgba(0,0,0,.3),0 4px 12px rgba(0,0,0,.25);
+    --bg:#141320; --panel:#1e1c2e; --line:#333047; --fg:#eceaf7; --dim:#a09bb8;
+    --accent:#a38aff; --danger:#f98ba0; --warn:#efc17c; --ok:#62ceb5;
+    --chip:#2a263d; --shadow:0 4px 24px rgba(0,0,0,.12);
   }
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
 button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);
-  background:var(--panel);border-radius:8px;padding:6px 12px}
+  background:var(--panel);border-radius:10px;padding:9px 15px;transition:background .15s,border-color .15s}
 button:hover{border-color:var(--accent)}
 button:disabled{opacity:.45;cursor:not-allowed;border-color:var(--line)}
-button.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+button.primary{background:linear-gradient(135deg,#8064ed,#6145d8);color:var(--accent-fg);border-color:transparent;
+  box-shadow:0 4px 10px #7155e826}
 button.danger{background:var(--danger);color:#fff;border-color:transparent}
 button.ghost{background:transparent;border-color:transparent;color:var(--dim);padding:4px 8px}
 button.ghost:hover{color:var(--fg);background:var(--chip)}
@@ -32,10 +33,10 @@ input,select{font:inherit;color:inherit;background:var(--panel);
   border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 a{color:var(--accent)}
 
-header{position:sticky;top:0;z-index:20;background:var(--panel);
-  border-bottom:1px solid var(--line);padding:12px 20px}
+header{background:var(--panel);border-bottom:1px solid var(--line);
+  padding:24px max(24px,calc((100vw - 1240px)/2)) 14px}
 .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-h1{font-size:16px;margin:0;font-weight:600}
+h1{font-size:23px;letter-spacing:-.6px;margin:0;font-weight:700}
 .stats{color:var(--dim);font-size:13px}
 .spacer{flex:1}
 
@@ -43,26 +44,26 @@ h1{font-size:16px;margin:0;font-weight:600}
 .progress>i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
 .phase{font-size:12px;color:var(--dim);margin-top:6px}
 
-nav{display:flex;gap:4px;padding:12px 20px 0}
-nav button{border:none;background:transparent;border-bottom:2px solid transparent;
-  border-radius:0;padding:8px 14px;color:var(--dim)}
-nav button.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
+nav{display:flex;gap:5px;padding:5px;background:var(--chip);border-radius:12px;
+  width:fit-content;margin:26px 0 20px}
+nav button{border:none;background:transparent;padding:8px 22px;color:var(--dim);box-shadow:none}
+nav button.on{color:var(--accent);background:var(--panel);font-weight:600;box-shadow:var(--shadow)}
 
-main{padding:16px 20px 120px;max-width:1200px;margin:0 auto}
+main{padding:26px 24px 120px;max-width:1288px;margin:0 auto}
 .toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;
-  background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 18px}
 
-.group{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+.group{background:var(--panel);border:1px solid var(--line);border-radius:16px;
   margin-bottom:14px;overflow:hidden;box-shadow:var(--shadow)}
 .ghead{display:flex;align-items:center;gap:10px;padding:10px 14px;
-  border-bottom:1px solid var(--line);background:var(--chip);flex-wrap:wrap}
+  border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--chip) 55%,var(--panel));flex-wrap:wrap}
 .ghead .t{font-weight:600}
 
-.item{display:flex;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--line)}
+.item{display:flex;align-items:center;gap:14px;padding:16px 18px;border-top:1px solid var(--line)}
 .item:first-child{border-top:none}
 .item.sel{background:color-mix(in srgb,var(--danger) 8%,transparent)}
 .item input[type=checkbox]{width:16px;height:16px;accent-color:var(--danger);flex:none}
-.cover{width:40px;height:40px;border-radius:6px;background:var(--chip);flex:none;
+.cover{width:44px;height:44px;border-radius:9px;background:var(--chip);flex:none;
   object-fit:cover;display:block;border:0}
 .meta{min-width:0;flex:1}
 .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
@@ -126,24 +127,108 @@ audio{height:34px;flex:1;min-width:180px}
   .field .val{text-align:left}
   .ro{grid-template-columns:1fr}
 }
+.brand{display:flex;align-items:center;gap:13px}.brand img{width:50px;height:50px;border-radius:13px}
+.brand p{margin:2px 0 0;color:var(--dim);font-size:12px}
+.header-meta{display:flex;gap:12px;align-items:center;margin-top:15px}
+.status-pill{display:inline-flex;gap:7px;align-items:center;color:var(--dim);background:var(--chip);
+  border-radius:20px;padding:5px 11px;font-size:12px;white-space:nowrap}
+.status-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.status-pill.running{color:var(--accent)}.status-pill.running::before{animation:blink 1.2s infinite}
+.overview{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:22px}
+.metric{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 22px;box-shadow:var(--shadow)}
+.metric>span{color:var(--dim);font-size:12px}.metric strong{display:block;font-size:29px;line-height:1.4;
+  font-weight:650;letter-spacing:-1px;font-variant-numeric:tabular-nums;margin:6px 0 3px}
+.metric small{color:var(--dim);font-size:11px}.metric.accent strong{color:var(--accent)}
+.metric.task strong{font-size:22px;letter-spacing:-.5px;margin:11px 0 9px}
+.scope-card{padding:24px;background:var(--panel);border:1px solid var(--line);border-radius:18px;
+  box-shadow:var(--shadow);position:relative;overflow:hidden}
+.scope-card::after{content:"♫";position:absolute;right:28px;bottom:-30px;font-size:145px;
+  line-height:1;color:var(--accent);opacity:.035;pointer-events:none}
+.scope-card h2{font-size:18px;letter-spacing:-.4px;margin:5px 0 4px}
+.scope-card p{font-size:12px;color:var(--dim);margin:0}.eyebrow{font-size:11px;color:var(--accent);font-weight:650;letter-spacing:1px}
+.folder-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;position:relative;z-index:1}
+.folder-chip{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:8px;
+  background:var(--chip);font-size:12px;max-width:100%;word-break:break-all}.folder-chip svg{color:var(--accent);flex:none}
+.scope-empty{font-size:12px;color:var(--dim);padding:5px 0}
+.result-intro{display:flex;align-items:baseline;gap:10px;margin:0 0 15px}.result-intro h2{font-size:18px;margin:0}
+.empty{border:1px dashed var(--line);border-radius:16px;background:var(--panel);padding:58px 20px}
+.empty-icon{width:62px;height:62px;display:grid;place-items:center;margin:0 auto 16px;
+  border-radius:20px;background:var(--chip);color:var(--accent);font-size:29px}
+.empty h3{color:var(--fg);font-size:16px;font-weight:600;margin:0 0 7px}.empty p{margin:0;font-size:13px}
+dialog{width:min(680px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:0;
+  border:1px solid var(--line);border-radius:22px;background:var(--panel);color:var(--fg);
+  box-shadow:0 28px 100px #19103d40;overflow:auto}
+dialog::backdrop{background:#17112766;backdrop-filter:blur(4px)}
+.dialog-body{padding:28px}.dialog-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.dialog-heading h2{font-size:22px;letter-spacing:-.5px;margin:4px 0 0}.dialog-heading button{font-size:23px;line-height:1}
+.dialog-intro{color:var(--dim);font-size:13px;margin:12px 0 20px}.picker-actions{display:flex;gap:9px;margin-bottom:18px;flex-wrap:wrap}
+.selected-list{display:grid;gap:9px}.selected-folder{display:flex;align-items:center;gap:12px;border:1px solid var(--line);
+  border-radius:11px;padding:12px}.selected-folder svg{color:var(--accent);flex:none}.selected-folder .meta strong{font-size:13px}
+.selected-folder .sub{max-width:450px}.folder-placeholder{padding:24px;text-align:center;border:1px dashed var(--line);
+  border-radius:12px;color:var(--dim);font-size:13px;background:var(--bg)}
+.dialog-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 28px;
+  background:var(--bg);border-top:1px solid var(--line)}.dialog-footer .row{gap:8px}.dialog-footer .stats{font-size:12px}
+.folder-browser{border:1px solid var(--line);border-radius:12px;margin-top:18px;overflow:hidden}
+.folder-nav{display:flex;align-items:center;gap:6px;background:var(--chip);padding:9px 10px;flex-wrap:wrap}
+.folder-nav span{font-size:11px;color:var(--dim);word-break:break-all}.folder-entries{max-height:240px;overflow:auto}
+.folder-entry{display:flex;align-items:center;gap:8px;padding:7px 10px;border-top:1px solid var(--line)}
+.folder-entry>button:first-child{display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left;
+  border:0;box-shadow:none;background:transparent;padding:7px 3px;overflow-wrap:anywhere}
+.folder-entry svg{color:var(--accent);flex:none}.folder-entry .add{font-size:12px;padding:5px 10px;color:var(--accent)}
+#scanError{margin-top:12px;font-size:12px;min-height:0}#scanError:not(:empty){padding:10px 12px;background:color-mix(in srgb,var(--danger) 8%,transparent);border-radius:8px}
+button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 35%,transparent);outline-offset:2px}
+@media(max-width:900px){.overview{grid-template-columns:repeat(2,minmax(0,1fr))}.tags .chip:nth-child(2){display:none}}
+@media(max-width:640px){header{padding:18px 16px 12px}main{padding:18px 16px 100px}.brand p{display:none}
+  .brand img{width:40px;height:40px}.brand h1{font-size:20px}.row{gap:9px}.overview{gap:10px}.metric{padding:15px}
+  .metric strong{font-size:25px}.metric.task strong{font-size:19px}.scope-card{padding:18px}nav{width:100%}
+  nav button{padding:8px 10px;flex:1;white-space:nowrap}.item{gap:9px;padding:12px}.tags{display:none}
+  .dialog-body{padding:20px}.dialog-footer{padding:16px 20px}.selected-folder .sub{max-width:200px}}
+.about-dialog{width:min(440px,calc(100vw - 32px))}
+.about-dialog .dialog-heading h2{font-size:20px}.about-dialog .dialog-intro{margin-bottom:0}
+.about-content{text-align:center;padding:0 28px 28px}
+.donation-card{max-width:300px;margin:0 auto 18px;padding:12px;border:1px solid var(--line);
+  border-radius:14px;background:#fff;box-shadow:var(--shadow)}
+.donation-card img{display:block;width:100%;height:auto;border-radius:5px}
+.about-content p{color:var(--dim);font-size:13px;margin:0 0 20px}
+.about-links{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
+.about-links a{display:inline-flex;align-items:center;justify-content:center;padding:9px 18px;
+  border:1px solid var(--line);border-radius:10px;font-size:13px;font-weight:600;text-decoration:none}
+.about-links a:hover{border-color:var(--accent);background:var(--chip)}
+.about-links a:last-child{color:#fff;background:linear-gradient(135deg,#8064ed,#6145d8);border-color:transparent}
 </style>
 </head>
 <body>
 
 <header>
   <div class="row">
-    <h1>音乐查重</h1>
-    <span class="stats" id="stats">加载中…</span>
+    <div class="brand"><img id="brandIcon" alt="" width="50" height="50">
+      <div><h1>音乐去重</h1><p>整理重复音乐，留住每一份喜欢。</p></div></div>
     <span class="spacer"></span>
-    <button id="btnScan" class="primary">开始扫描</button>
+    <span id="taskBadge" class="status-pill">准备就绪</span>
+    <button id="btnScan" class="primary">＋ 新建扫描</button>
     <button id="btnFull" title="忽略缓存，重新分析所有文件">全量重扫</button>
     <button id="btnStop" style="display:none">停止</button>
+    <button id="btnAbout">关于</button>
   </div>
+  <div class="header-meta"><span class="stats" id="stats">正在读取音乐库…</span></div>
   <div class="progress"><i id="bar"></i></div>
   <div class="phase" id="phase"></div>
   <div class="phase" id="delPhase"></div>
 </header>
 
+<main>
+<section class="overview" aria-label="音乐库概览">
+  <article class="metric"><span>音乐文件</span><strong id="countTracks">0</strong><small>已建立索引的音乐</small></article>
+  <article class="metric"><span>多余副本</span><strong id="countDupes">0</strong><small>等待你确认的重复版本</small></article>
+  <article class="metric accent"><span>可回收空间</span><strong id="countWasted">0 B</strong><small>保留推荐版本后可节省</small></article>
+  <article class="metric task"><span>扫描状态</span><strong id="taskLabel">尚未开始</strong><small id="taskDetail">选好文件夹，就可以开始了</small></article>
+</section>
+<section class="scope-card">
+  <div class="row"><div><span class="eyebrow">扫描范围</span><h2>从想整理的文件夹开始</h2>
+    <p>可以选择多个文件夹，子文件夹中的音乐也会一起扫描。</p></div><span class="spacer"></span>
+    <button id="btnFolders">选择文件夹</button></div>
+  <div id="scopeFolders" class="folder-chips"><span class="scope-empty">尚未选择扫描文件夹</span></div>
+</section>
 <nav>
   <button data-tab="groups" class="on">重复分组</button>
   <button data-tab="tracks">全部歌曲</button>
@@ -151,13 +236,17 @@ audio{height:34px;flex:1;min-width:180px}
   <button data-tab="settings">设置</button>
 </nav>
 
-<main>
   <section id="tab-groups">
+    <div class="result-intro"><h2>重复音乐</h2><span class="stats">边扫描，边整理新发现的结果</span></div>
     <div class="toolbar">
       <label>相似率下限 <b id="thLabel">78%</b></label>
       <input type="range" id="th" min="30" max="100" step="1" value="78" style="width:220px">
       <span class="stats" id="gsum"></span>
       <span class="spacer"></span>
+      <select id="gsort" aria-label="重复分组排序">
+        <option value="newest">按最新发现</option>
+        <option value="wasted">按可回收容量</option>
+      </select>
       <button id="selAll" title="只作用于当前这一页">全选本页非保留项</button>
       <button id="selNone">清空选择</button>
     </div>
@@ -197,6 +286,41 @@ audio{height:34px;flex:1;min-width:180px}
   </section>
 </main>
 
+<dialog id="aboutDialog" class="about-dialog" aria-labelledby="aboutTitle">
+  <div class="dialog-body">
+    <div class="dialog-heading"><h2 id="aboutTitle">关于音乐去重</h2>
+      <button id="closeAbout" class="ghost" aria-label="关闭关于">×</button></div>
+    <p class="dialog-intro">按音频内容整理重复音乐 · 作者 wr</p>
+  </div>
+  <div class="about-content">
+    <div class="donation-card"><img id="donateQr" alt="微信赞赏码" width="544" height="569"></div>
+    <p>如果这个应用帮到了你，可以请作者喝杯咖啡 ☕</p>
+    <div class="about-links">
+      <a href="https://github.com/wang-st" target="_blank" rel="noopener noreferrer">作者主页</a>
+      <a href="https://github.com/wang-st/music-dedupe-fnos/issues/new/choose" target="_blank" rel="noopener noreferrer">反馈建议</a>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="scanDialog" aria-labelledby="scanTitle">
+  <div class="dialog-body">
+    <div class="dialog-heading"><div><span class="eyebrow">新建扫描</span><h2 id="scanTitle">选择扫描文件夹</h2></div>
+      <button id="closeScan" class="ghost" aria-label="关闭">×</button></div>
+    <p class="dialog-intro" id="scanIntro">选择想整理的音乐文件夹。已扫描过的文件会沿用缓存，方便继续整理。</p>
+    <div class="picker-actions"><button id="chooseFnosFolder" class="primary">选择文件夹</button>
+      <button id="browseFolders">浏览已授权目录</button></div>
+    <div id="selectedFolders" class="selected-list"></div>
+    <div id="folderBrowser" class="folder-browser" hidden>
+      <div class="folder-nav"><button id="folderHome" class="ghost">已授权位置</button>
+        <button id="folderUp" class="ghost">上一级</button><span id="folderPath"></span></div>
+      <div id="folderEntries" class="folder-entries"></div>
+    </div>
+    <div id="scanError" class="err" role="alert"></div>
+  </div>
+  <div class="dialog-footer"><span id="folderCount" class="stats">未选择文件夹</span>
+    <div class="row"><button id="cancelScan">取消</button><button id="startSelected" class="primary">开始扫描</button></div></div>
+</dialog>
+
 <div class="bar" id="bar2">
   <div class="player">
     <span id="nowPlaying" class="sub">未播放</span>
@@ -210,6 +334,7 @@ audio{height:34px;flex:1;min-width:180px}
 
 <script>
 const $ = s => document.querySelector(s);
+const APP_BASE = location.pathname.replace(/\/(?:index\.html)?$/, '');
 // 没有内嵌封面时用它顶掉浏览器的「破图」图标，占位块才不会难看
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
@@ -224,13 +349,13 @@ if (new URLSearchParams(location.search).get('token')) {
 }
 
 // <audio> / <img> 没法带自定义请求头，只能把令牌放查询串
-const withToken = u => token ? u + (u.includes('?') ? '&' : '?') +
-  'token=' + encodeURIComponent(token) : u;
+const withToken = u => APP_BASE + (token ? u + (u.includes('?') ? '&' : '?') +
+  'token=' + encodeURIComponent(token) : u);
 
 async function api(p, o) {
   o = o || {};
   if (token) o.headers = {...(o.headers || {}), 'X-Auth-Token': token};
-  const r = await fetch(p, o);
+  const r = await fetch(APP_BASE + p, o);
   if (r.status === 401) { askToken(); throw new Error('未授权'); }
   return r.json();
 }
@@ -261,12 +386,124 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const base = p => String(p || '').split('/').pop();
 
+const FOLDER_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9H3z"/></svg>';
+const folderNames = new Map();
+let pendingRoots = [], fullScan = false, folderParent = '';
+
+function folderName(path) {
+  const parent = [...folderNames.keys()].filter(root => path === root || path.startsWith(root + '/'))
+    .sort((a, b) => b.length - a.length)[0];
+  return parent ? folderNames.get(parent) + path.slice(parent.length) : path;
+}
+
+function renderScope() {
+  $('#scopeFolders').innerHTML = cfg.roots?.length
+    ? cfg.roots.map(path => `<span class="folder-chip" title="${esc(path)}">${FOLDER_ICON}${esc(folderName(path))}</span>`).join('')
+    : '<span class="scope-empty">尚未选择文件夹，点击右侧按钮开始。</span>';
+}
+
+function renderPendingFolders() {
+  $('#selectedFolders').innerHTML = pendingRoots.length ? pendingRoots.map((path, index) =>
+    `<div class="selected-folder">${FOLDER_ICON}<div class="meta"><strong>${esc(base(path) || folderName(path))}</strong>
+      <div class="sub" title="${esc(path)}">${esc(folderName(path))}</div></div>
+      <button class="ghost" data-remove-folder="${index}" aria-label="移除 ${esc(base(path))}">移除</button></div>`).join('')
+    : '<div class="folder-placeholder">还没有选择文件夹<br>选择一个音乐目录，或添加多个位置一起整理。</div>';
+  $('#folderCount').textContent = pendingRoots.length ? `已选择 ${pendingRoots.length} 个文件夹` : '未选择文件夹';
+  $('#startSelected').disabled = pendingRoots.length === 0;
+}
+
+async function loadFolderBrowser(path = '', visible = true) {
+  const data = await api('/api/folders?' + new URLSearchParams({path}));
+  if (data.error) throw new Error(data.error);
+  for (const entry of [...data.folders, ...data.selected]) folderNames.set(entry.path, entry.label);
+  folderParent = data.parent;
+  $('#folderUp').disabled = !data.path;
+  $('#folderPath').textContent = data.path ? folderName(data.path) : '仅显示应用已授权的位置';
+  $('#folderEntries').innerHTML = data.folders.length ? data.folders.map(entry =>
+    `<div class="folder-entry"><button data-enter-folder="${esc(entry.path)}">${FOLDER_ICON}${esc(data.path ? base(entry.path) : entry.label)}</button>
+      <button class="add" data-add-folder="${esc(entry.path)}">选中</button></div>`).join('')
+    : '<div class="folder-placeholder">这里没有可选的子文件夹。</div>';
+  $('#folderBrowser').hidden = !visible;
+  renderPendingFolders();
+  renderScope();
+}
+
+async function openScanDialog(full = false) {
+  fullScan = full;
+  pendingRoots = [...(cfg.roots || [])];
+  $('#scanError').textContent = '';
+  $('#scanTitle').textContent = full ? '全量重扫文件夹' : '选择扫描文件夹';
+  $('#scanIntro').textContent = full
+    ? '将忽略所选文件夹的分析缓存，重新分析其中的音乐。'
+    : '选择想整理的音乐文件夹。已扫描过的文件会沿用缓存，方便继续整理。';
+  $('#chooseFnosFolder').hidden = cfg.folderPicker !== 'fnos';
+  $('#browseFolders').textContent = cfg.folderPicker === 'fnos' ? '浏览已授权目录' : '浏览文件夹';
+  $('#startSelected').textContent = full ? '开始全量重扫' : '开始扫描';
+  renderPendingFolders();
+  $('#scanDialog').showModal();
+  try { await loadFolderBrowser('', cfg.folderPicker !== 'fnos'); }
+  catch (error) { $('#scanError').textContent = error.message; }
+}
+
+async function handleFolderAction(button) {
+  const id = button.id;
+  $('#scanError').textContent = '';
+  try {
+    if (id === 'chooseFnosFolder') {
+      button.disabled = true;
+      try {
+        const {pickFolders} = await import(APP_BASE + '/static/fnos-picker.js');
+        const paths = await pickFolders();
+        pendingRoots = [...new Set([...pendingRoots, ...paths])];
+        await loadFolderBrowser('', false);
+      } finally { button.disabled = false; }
+    } else if (id === 'browseFolders' || id === 'folderHome') {
+      await loadFolderBrowser();
+    } else if (id === 'folderUp') {
+      await loadFolderBrowser(folderParent);
+    } else if (button.hasAttribute('data-enter-folder')) {
+      await loadFolderBrowser(button.dataset.enterFolder);
+    } else if (button.hasAttribute('data-add-folder')) {
+      pendingRoots = [...new Set([...pendingRoots, button.dataset.addFolder])];
+    } else if (button.hasAttribute('data-remove-folder')) {
+      pendingRoots.splice(+button.dataset.removeFolder, 1);
+    } else if (id === 'startSelected') {
+      button.disabled = true;
+      const result = await api('/api/scan', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({roots: pendingRoots, full: fullScan})});
+      if (!result.started) throw new Error(result.error || '未能开始扫描，请重试。');
+      cfg = await api('/api/config');
+      $('#scanDialog').close();
+      gpage = page = 1;
+      groups = []; gtotal = 0; scanning = true;
+      lastGroupRefresh = Date.now();
+      sel.clear(); renderGroups(); refreshBar(); renderScope();
+      $('#tracks').innerHTML = '<div class="empty">正在读取所选文件夹的音乐…</div>';
+      $('#tsum').textContent = '正在更新…';
+      $('#pager').innerHTML = '';
+      $('#gsum').textContent = '';
+      $('#countDupes').textContent = '0';
+      $('#countWasted').textContent = '0 B';
+      watch(); poll();
+    }
+  } catch (error) { $('#scanError').textContent = error.message; }
+  renderPendingFolders();
+}
+
 // ---------------------------------------------------------------- 状态轮询
 
 async function poll() {
   let s;
   try { s = await api('/api/status'); } catch { return; }
   const st = s.stats || {};
+  $('#countTracks').textContent = (st.tracks || 0).toLocaleString();
+  const phaseNames = {idle:'尚未开始', scanning:'查找文件', analyzing:'分析音频', matching:'比对指纹',
+    done:'扫描完成', cancelled:'已停止', error:'扫描异常'};
+  $('#taskLabel').textContent = phaseNames[s.phase] || '准备就绪';
+  $('#taskDetail').textContent = s.running ? (s.total ? `已完成 ${s.done} / ${s.total}` : '正在准备，请稍候')
+    : s.finished_at ? '可以继续整理，或开始下一次扫描' : '选好文件夹，就可以开始了';
+  $('#taskBadge').textContent = s.running ? '扫描进行中' : '准备就绪';
+  $('#taskBadge').classList.toggle('running', !!s.running);
   $('#stats').textContent =
     `${st.tracks || 0} 首 · ${fmtBytes(st.bytes || 0)}` +
     (st.failed ? ` · ${st.failed} 首无法解析` : '') +
@@ -275,6 +512,7 @@ async function poll() {
   const running = s.running;
   $('#btnScan').disabled = running;
   $('#btnFull').disabled = running;
+  $('#btnFolders').disabled = running;
   $('#btnStop').style.display = running ? '' : 'none';
   // 停止是「置位标志、等后台线程抬头」，得让用户看见它已经收到了
   $('#btnStop').disabled = !!s.stopping;
@@ -293,10 +531,12 @@ async function poll() {
     if (Date.now() - lastGroupRefresh > 4000) {
       lastGroupRefresh = Date.now();
       loadGroups();
+      if (!$('#tab-tracks').hidden) loadTracks();
     }
   } else if (statusTimer) {                // 扫完再刷一次拿最终结果
     clearInterval(statusTimer); statusTimer = null;
     loadGroups();
+    if (!$('#tab-tracks').hidden) loadTracks();
   }
 }
 
@@ -344,9 +584,11 @@ async function loadGroups() {
   const th = 1 - (+$('#th').value) / 100;      // 相似率 → BER 上限
   const ber = th / 2;
   const d = await api('/api/groups?' + new URLSearchParams({
-    threshold: ber.toFixed(4), page: gpage, size: GROUPS_PER_PAGE,
+    threshold: ber.toFixed(4), sort: $('#gsort').value, page: gpage, size: GROUPS_PER_PAGE,
   }));
   groups = d.groups;
+  $('#countDupes').textContent = (d.totalDupes || 0).toLocaleString();
+  $('#countWasted').textContent = fmtBytes(d.totalWasted || 0);
   gtotal = d.totalGroups;
   gsize = d.size || GROUPS_PER_PAGE;   // 以服务端实际用的每页条数为准
   $('#gsum').textContent = d.totalGroups
@@ -370,8 +612,8 @@ function renderGroups() {
   renderGroupPager();
   if (!groups.length) {
     box.innerHTML = scanning
-      ? `<div class="empty">正在扫描，结果会在这里陆续出现…</div>`
-      : `<div class="empty">没有发现重复。<br>还没扫描过的话，点右上角「开始扫描」。</div>`;
+      ? `<div class="empty"><div class="empty-icon">♫</div><h3>正在寻找重复音乐</h3><p>新发现的结果会在这里陆续出现，可以边扫边处理。</p></div>`
+      : `<div class="empty"><div class="empty-icon">♫</div><h3>给音乐库做一次轻整理</h3><p>还没有重复结果。选择音乐文件夹，开始第一次扫描。</p></div>`;
     return;
   }
   const banner = scanning
@@ -543,14 +785,13 @@ function renderSettings() {
     }</span>
   </div>`;
 
-  html += `<div class="scope"><h3>服务级设置（页面上不可改）</h3>
-    <p>这几项只能由部署方通过环境变量决定。音乐目录如果能在页面上改，
-       等于开放了任意路径访问。</p>
-    <div class="ro"><span>音乐目录 <code>MUSIC_DIRS</code></span><span>${
+  html += `<div class="scope"><h3>扫描与存储</h3>
+    <p>扫描文件夹在首页选择，仅可访问应用已获得授权的位置。</p>
+    <div class="ro"><span>当前扫描文件夹</span><span>${
       esc((cfg.roots || []).join('  '))}</span></div>
     <div class="ro"><span>数据目录 <code>DATA_DIR</code></span><span>${esc(cfg.dataDir || '')}</span></div>
     <div class="ro"><span>访问令牌 <code>AUTH_TOKEN</code></span><span>${
-      cfg.authRequired ? '已启用' : '未设置（任何人都能访问和删除）'}</span></div>
+      cfg.folderPicker === 'fnos' ? '飞牛管理员会话' : cfg.authRequired ? '已启用' : '未设置'}</span></div>
   </div>`;
 
   $('#settings').innerHTML = html;
@@ -599,7 +840,14 @@ async function loadTrash() {
 // ---------------------------------------------------------------- 事件
 
 document.addEventListener('click', async e => {
-  const t = e.target;
+  const t = e.target.closest('button') || e.target;
+
+  if (t.id === 'btnAbout') { $('#aboutDialog').showModal(); return; }
+  if (t.id === 'closeAbout') { $('#aboutDialog').close(); return; }
+
+  if (t.id === 'closeScan' || t.id === 'cancelScan') { $('#scanDialog').close(); return; }
+  if (t.closest('#scanDialog') && t.matches('button')) { await handleFolderAction(t); return; }
+  if (t.id === 'btnFolders') { await openScanDialog(); return; }
 
   if (t.matches('nav button')) {
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b === t));
@@ -633,11 +881,7 @@ document.addEventListener('click', async e => {
   if (t.id === 'selNone') { sel.clear(); renderGroups(); refreshBar(); return; }
 
   if (t.id === 'btnScan' || t.id === 'btnFull') {
-    await api('/api/scan', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({full: t.id === 'btnFull'}),
-    });
-    watch(); poll(); return;
+    await openScanDialog(t.id === 'btnFull'); return;
   }
   if (t.id === 'btnStop') {
     t.disabled = true; t.textContent = '正在停止…';
@@ -698,6 +942,10 @@ document.addEventListener('change', e => {
     toggle(id, t.checked, size);
   } else if (t.matches('#tracks input[type=checkbox]')) {
     toggle(+t.dataset.id, t.checked, +t.dataset.size);
+  } else if (t.id === 'gsort') {
+    localStorage.setItem('md_group_sort', t.value);
+    gpage = 1;
+    loadGroups();
   } else if (t.id === 'sort') { page = 1; loadTracks(); }
 });
 
@@ -736,6 +984,9 @@ let qt; $('#q').addEventListener('input', () => {
 // ---------------------------------------------------------------- 启动
 
 (async () => {
+  $('#brandIcon').src = APP_BASE + '/static/brand.png';
+  $('#donateQr').src = APP_BASE + '/static/donate-wechat.jpg';
+  $('#gsort').value = localStorage.getItem('md_group_sort') || 'newest';
   try {
     cfg = await api('/api/config');
   } catch (e) {
@@ -745,6 +996,8 @@ let qt; $('#q').addEventListener('input', () => {
   schema = st.schema; saved = st.values; draft = {...st.values};
   $('#th').value = Math.round((1 - 2 * saved.threshold) * 100);
   $('#thLabel').textContent = $('#th').value + '%';
+  renderScope();
+  try { await loadFolderBrowser('', false); } catch { /* 目录选择时显示授权接口的具体错误。 */ }
   await poll();
   await loadGroups();
   // 支持 #settings 这类锚点直达，方便分享链接和截图

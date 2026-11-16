@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     chroma      BLOB,
     error       TEXT,
     present     INTEGER NOT NULL DEFAULT 1,
-    scanned_at  REAL    NOT NULL DEFAULT 0
+    scanned_at  REAL    NOT NULL DEFAULT 0,
+    analyze_signature TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tracks_present  ON tracks(present);
 CREATE INDEX IF NOT EXISTS idx_tracks_md5      ON tracks(md5);
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS pairs (
     b     INTEGER NOT NULL,
     ber   REAL    NOT NULL,
     round INTEGER NOT NULL DEFAULT 0,
+    discovered_at REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (a, b)
 );
 CREATE INDEX IF NOT EXISTS idx_pairs_ber ON pairs(ber);
@@ -98,12 +100,17 @@ class Store:
     @staticmethod
     def _migrate(c: sqlite3.Connection):
         """给早期版本的库补列，省得升级时要删库重扫。"""
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(tracks)")}
+        if "analyze_signature" not in cols:
+            c.execute("ALTER TABLE tracks ADD COLUMN analyze_signature TEXT NOT NULL DEFAULT ''")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(trash)")}
         if "track_id" not in cols:
             c.execute("ALTER TABLE trash ADD COLUMN track_id INTEGER")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(pairs)")}
         if "round" not in cols:
             c.execute("ALTER TABLE pairs ADD COLUMN round INTEGER NOT NULL DEFAULT 0")
+        if "discovered_at" not in cols:
+            c.execute("ALTER TABLE pairs ADD COLUMN discovered_at REAL NOT NULL DEFAULT 0")
 
     def conn(self) -> sqlite3.Connection:
         """每个线程一条连接 —— sqlite3 的连接不能跨线程用。"""
@@ -135,12 +142,15 @@ class Store:
 
     # ------------------------------------------------------------ tracks
 
-    def known(self) -> dict[str, tuple[int, int, float]]:
-        """path -> (id, size, mtime)，用来判断哪些文件需要重新分析。"""
-        rows = self.conn().execute("SELECT id, path, size, mtime FROM tracks").fetchall()
+    def known(self, analyze_signature: str) -> dict[str, tuple[int, int, float]]:
+        """只复用分析参数一致的文件，目录切换后仍按每个文件的版本判断。"""
+        rows = self.conn().execute(
+            "SELECT id, path, size, mtime FROM tracks WHERE analyze_signature=?",
+            (analyze_signature,)).fetchall()
         return {r["path"]: (r["id"], r["size"], r["mtime"]) for r in rows}
 
-    def upsert(self, path: str, st: os.stat_result, data: dict) -> int:
+    def upsert(self, path: str, st: os.stat_result, data: dict,
+               analyze_signature: str = "") -> int:
         fp = data.get("fp")
         chroma = data.get("chroma")
         row = (
@@ -152,15 +162,15 @@ class Store:
             data.get("title", ""), data.get("artist", ""), data.get("album", ""),
             fp.astype("<u4").tobytes() if fp is not None else None,
             chroma.astype("<f4").tobytes() if chroma is not None else None,
-            data.get("error"), time.time(),
+            data.get("error"), time.time(), analyze_signature,
         )
         with self._write_lock:
             cur = self.conn().execute(
                 """INSERT INTO tracks
                    (path, size, mtime, md5, pcm_md5, codec, bitrate, duration,
                     sample_rate, channels, title, artist, album, fp, chroma,
-                    error, scanned_at, present)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+                    error, scanned_at, analyze_signature, present)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
                    ON CONFLICT(path) DO UPDATE SET
                      size=excluded.size, mtime=excluded.mtime, md5=excluded.md5,
                      pcm_md5=excluded.pcm_md5, codec=excluded.codec,
@@ -168,7 +178,8 @@ class Store:
                      sample_rate=excluded.sample_rate, channels=excluded.channels,
                      title=excluded.title, artist=excluded.artist, album=excluded.album,
                      fp=excluded.fp, chroma=excluded.chroma, error=excluded.error,
-                     scanned_at=excluded.scanned_at, present=1
+                     scanned_at=excluded.scanned_at, analyze_signature=excluded.analyze_signature,
+                     present=1
                    RETURNING id""", row)
             return cur.fetchone()[0]
 
@@ -289,15 +300,17 @@ class Store:
         return cur
 
     def add_pairs(self, pairs: list[engine.Candidate], round_id: int):
-        """增量写入。同一对重复出现时取更小的 BER。"""
+        """增量写入。同一对重复出现时取更小的 BER，保留首次发现时间。"""
         if not pairs:
             return
+        discovered_at = time.time()
         with self.write() as c:
             c.executemany(
-                "INSERT INTO pairs (a, b, ber, round) VALUES (?,?,?,?) "
+                "INSERT INTO pairs (a, b, ber, round, discovered_at) VALUES (?,?,?,?,?) "
                 "ON CONFLICT(a, b) DO UPDATE SET "
                 "  ber=MIN(pairs.ber, excluded.ber), round=excluded.round",
-                [(min(p.a, p.b), max(p.a, p.b), p.ber, round_id) for p in pairs])
+                [(min(p.a, p.b), max(p.a, p.b), p.ber, round_id, discovered_at)
+                 for p in pairs])
 
     def finish_round(self, round_id: int):
         """本轮没再确认的配对说明已经不成立了，清掉。"""
@@ -312,7 +325,8 @@ class Store:
 
     def pairs_below(self, ber: float) -> list[sqlite3.Row]:
         return self.conn().execute(
-            "SELECT a, b, ber FROM pairs WHERE ber <= ? ORDER BY ber", (ber,)).fetchall()
+            "SELECT a, b, ber, discovered_at FROM pairs WHERE ber <= ? ORDER BY ber",
+            (ber,)).fetchall()
 
     # ------------------------------------------------------------ trash
 

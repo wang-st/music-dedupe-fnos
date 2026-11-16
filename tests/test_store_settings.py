@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -287,3 +288,60 @@ def test_rescan_keeps_old_results_visible_until_done(store):
 
 def test_next_round_increments(store):
     assert store.next_round() < store.next_round() < store.next_round()
+
+
+def test_pairs_keep_first_discovery_time_on_rescan(store):
+    before = time.time()
+    store.add_pairs([engine.Candidate(1, 2, 0.2)], store.next_round())
+    discovered_at = store.pairs_below(1.0)[0]["discovered_at"]
+    assert before <= discovered_at <= time.time()
+
+    store.conn().execute("UPDATE pairs SET discovered_at = 123")
+    store.add_pairs([engine.Candidate(2, 1, 0.1)], store.next_round())
+    assert store.pairs_below(1.0)[0]["discovered_at"] == 123
+
+
+def test_existing_pairs_gain_discovery_column_without_losing_results(tmp_path):
+    from app.store import Store
+
+    path = str(tmp_path / "legacy.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE pairs (a INTEGER, b INTEGER, ber REAL, "
+                     "round INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (a, b))")
+        conn.execute("INSERT INTO pairs VALUES (1, 2, 0.1, 1)")
+
+    migrated = Store(path)
+    row = migrated.pairs_below(1.0)[0]
+    assert (row["a"], row["b"], row["ber"], row["discovered_at"]) == (1, 2, 0.1, 0)
+    migrated.add_pairs([engine.Candidate(3, 4, 0.1)], migrated.next_round())
+    assert migrated.pairs_below(1.0)[1]["discovered_at"] > 0
+    assert len(Store(path).pairs_below(1.0)) == 2
+
+
+
+def test_analysis_cache_is_keyed_by_parameters(store):
+    store.upsert("/m/a.mp3", fake_stat(), sample(), analyze_signature="old")
+    assert "/m/a.mp3" in store.known("old")
+    assert store.known("new") == {}
+    store.upsert("/m/a.mp3", fake_stat(), sample(), analyze_signature="new")
+    assert store.known("old") == {}
+    assert "/m/a.mp3" in store.known("new")
+
+
+def test_legacy_tracks_keep_data_but_require_analysis_version(tmp_path):
+    from app.store import Store
+    path = str(tmp_path / "legacy.db")
+    with sqlite3.connect(path) as c:
+        c.execute("""CREATE TABLE tracks (
+            id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
+            size INTEGER DEFAULT 0, mtime REAL DEFAULT 0,
+            md5 TEXT, pcm_md5 TEXT, duration REAL DEFAULT 0,
+            present INTEGER DEFAULT 1, fp BLOB)""")
+        c.execute("INSERT INTO tracks (path, fp) VALUES (?, ?)", ("/m/a.mp3", b"old-fingerprint"))
+    store = Store(path)
+    row = store.conn().execute("SELECT path, fp, analyze_signature FROM tracks").fetchone()
+    assert row["path"] == "/m/a.mp3" and row["fp"] == b"old-fingerprint"
+    assert row["analyze_signature"] == ""
+    assert store.known("current") == {}
+    reopened = Store(path)
+    assert reopened.known("current") == {}

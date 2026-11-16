@@ -11,3 +11,15 @@ music-dedupe 本身按 MIT 许可发布，见 LICENSE。
   · 分发本项目的 Docker 镜像 → 需要一并遵守其中 ffmpeg 的许可要求
 
 FFmpeg 的许可与源码：https://ffmpeg.org/legal.html
+
+飞牛原生应用包
+--------------
+原生 FPK 同样会分发 FFmpeg/ffprobe 和 NumPy。具体版本、构建许可、版权声明和
+对应源码信息以包内 runtime/THIRD_PARTY_NOTICES.txt、runtime/SOURCE_INFO.txt
+及 NumPy 轮子附带的许可文件为准。准备发布组件时必须保留实际构建所需的许可与
+源码材料；项目本身的 MIT 许可不能代替这些第三方组件的许可。
+
+飞牛 Web SDK
+-----------
+飞牛目录选择使用官方 npm 包 @trimjs/web-app 0.6.0 的未修改浏览器构建。
+组件来源、版本和完整性信息保存在 app/static/vendor/README.txt 中。

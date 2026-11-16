@@ -1,0 +1,6 @@
+{
+  "data-share": {
+    "shares": [{"name": "musicdedupe"}]
+  },
+  "api-scope": ["trim.file.sharedAccess", "trim.file.path"]
+}

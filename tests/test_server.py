@@ -14,11 +14,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from app import engine
 from app import server as server_mod
 from tests.conftest import needs_ffmpeg
+from tests.test_store_settings import fake_stat, sample
 
 
 @pytest.fixture
@@ -78,8 +81,8 @@ def delete_and_wait(base, ids, mode="trash", timeout=60):
     return job_and_wait(base, "/api/delete", {"ids": ids, "mode": mode}, timeout)
 
 
-def scan_and_wait(base, timeout=120):
-    call(base, "/api/scan", "POST", {})
+def scan_and_wait(base, timeout=120, roots=None):
+    call(base, "/api/scan", "POST", {} if roots is None else {"roots": roots})
     deadline = time.time() + timeout
     while time.time() < deadline:
         _, s = call(base, "/api/status")
@@ -200,6 +203,68 @@ def test_groups_are_paginated(app_server):
     assert len(d["groups"]) == 1 and d["totalGroups"] == 1
     _, d = call(base, "/api/groups?page=99&size=1")
     assert d["groups"] == [] and d["totalGroups"] == 1, "总数要始终是全量的"
+
+
+def test_groups_sort_before_pagination(app_server):
+    _, app, base, music = app_server
+    ids = [app.store.upsert(str(music / f"sort-{i}.mp3"), fake_stat(size=size), sample())
+           for i, size in enumerate([5000, 5000, 1000, 1000])]
+    round_id = app.store.next_round()
+    app.store.add_pairs([engine.Candidate(ids[0], ids[1], 0.1)], round_id)
+    app.store.conn().execute("UPDATE pairs SET discovered_at = 100")
+    app.store.add_pairs([engine.Candidate(ids[2], ids[3], 0.1)], round_id)
+
+    for query, expected in [("", ids[2]), ("sort=newest", ids[2]),
+                            ("sort=wasted", ids[0]), ("sort=newest&page=2", ids[0]),
+                            ("sort=unknown", ids[2])]:
+        status, data = call(base, f"/api/groups?size=1&{query}")
+        assert status == 200
+        assert [g["id"] for g in data["groups"]] == [expected]
+        assert data["totalGroups"] == 2
+        assert data["totalWasted"] == 6000
+        assert data["totalDupes"] == 2
+
+
+def test_folder_browser_stays_inside_authorized_roots(app_server, tmp_path):
+    _, _, base, music = app_server
+    outside = tmp_path / "private"
+    outside.mkdir()
+    (outside / "hidden-folder").mkdir()
+    (music / "escape").symlink_to(outside, target_is_directory=True)
+    status, result = call(base, "/api/folders")
+    assert status == 200
+    assert [entry["path"] for entry in result["folders"]] == [str(music)]
+    status, result = call(base, f"/api/folders?path={music}")
+    assert status == 200
+    assert {os.path.basename(entry["path"]) for entry in result["folders"]} == {"专辑", "下载"}
+    assert call(base, f"/api/folders?path={outside}")[0] == 403
+    assert call(base, f"/api/folders?path={music / 'escape'}")[0] == 403
+    assert call(base, "/api/folders?path=..")[0] == 403
+
+
+@pytest.mark.parametrize("roots", [None, [], "music", ["relative/path"], [False]])
+def test_scan_rejects_invalid_folder_selection(app_server, roots):
+    assert call(app_server[2], "/api/scan", "POST", {"roots": roots})[0] == 400
+
+
+def test_scan_rejects_folder_outside_authorized_scope(app_server, tmp_path):
+    outside = tmp_path / "private"
+    outside.mkdir()
+    assert call(app_server[2], "/api/scan", "POST", {"roots": [str(outside)]})[0] == 403
+
+
+@needs_ffmpeg
+def test_scan_uses_and_remembers_selected_folder(app_server):
+    _, app, base, music = app_server
+    selected = str(music / "下载")
+    scan_and_wait(base, roots=[selected])
+    assert call(base, "/api/config")[1]["roots"] == [selected]
+    tracks = call(base, "/api/tracks")[1]
+    assert tracks["total"] == 2
+    assert all(track["path"].startswith(selected + "/") for track in tracks["items"])
+    assert call(base, "/api/groups")[1]["totalGroups"] == 1
+    reopened = server_mod.App(app.cfg)
+    assert reopened.scanner.roots == [selected]
 
 
 @needs_ffmpeg
@@ -472,3 +537,35 @@ def test_no_warning_outside_container(capsys, tmp_path, monkeypatch):
     monkeypatch.setattr(os.path, "exists", lambda p: p != "/.dockerenv")
     server_mod.warn_if_data_not_mounted(cfg)
     assert capsys.readouterr().out == "", "不在容器里就不该刷这个警告"
+
+
+@needs_ffmpeg
+def test_restore_outside_current_scope_stays_out_of_results(app_server):
+    _, app, base, music = app_server
+    first, second = music / "下载", music / "专辑"
+    scan_and_wait(base, roots=[str(first)])
+    victim = call(base, "/api/tracks")[1]["items"][0]
+    original = victim["path"]
+    payload = Path(original).read_bytes()
+    delete_and_wait(base, [victim["id"]])
+    trash_id = call(base, "/api/trash")[1]["items"][0]["id"]
+
+    scan_and_wait(base, roots=[str(second)])
+    result = job_and_wait(base, "/api/trash/restore", {"ids": [trash_id]})
+    assert result["removed"] == 1 and result["failed"] == []
+    assert Path(original).read_bytes() == payload
+    assert call(base, "/api/trash")[1]["items"] == []
+    assert app.store.get(victim["id"])["present"] == 0
+    tracks = call(base, "/api/tracks")[1]
+    assert tracks["total"] == 2
+    assert all(track["path"].startswith(str(second) + "/") for track in tracks["items"])
+    assert all(app.store.get(row["id"])["path"].startswith(str(second) + "/")
+               for row in app.store.matchable())
+
+    assert app.scanner.rematch()
+    app.scanner.thread.join(30)
+    assert app.scanner.snapshot()["last_result"]["tracks"] == 2
+    scan = scan_and_wait(base, roots=[str(first)])
+    assert scan["last_result"]["analyzed"] == 0
+    assert app.store.get(victim["id"])["present"] == 1
+    assert call(base, "/api/groups")[1]["totalGroups"] == 1

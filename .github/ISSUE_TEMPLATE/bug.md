@@ -9,13 +9,14 @@ labels: bug
 **怎么复现**
 
 **环境**
-- 部署方式：Docker / 直接跑 Python
+- 部署方式：飞牛原生 FPK / Docker / 直接跑 Python
 - 系统：（飞牛 fnOS / 群晖 / Ubuntu / macOS …）
+- 应用版本、CPU 架构（x86_64 / ARM64）：
 - 曲库规模：大约多少首
 
 **日志**
 ```
-docker compose logs 的输出，或者终端里的报错
+飞牛原生应用 service.log、docker compose logs 的输出，或者终端里的报错
 ```
 
 **如果是「该找出来的重复没找到」或「不该算重复的被算了」**

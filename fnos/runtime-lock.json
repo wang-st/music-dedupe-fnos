@@ -1,0 +1,48 @@
+{
+  "ffmpeg_version": "n9.0.2-57-gd838f9f9ae",
+  "ffmpeg_build_release": "autobuild-2026-11-15-12-40",
+  "ffmpeg_source_commit": "d838f9f9ae",
+  "numpy_version": "2.2.6",
+  "files": [
+    {
+      "name": "checksums.sha256",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-15-12-40/checksums.sha256",
+      "sha256": "1863700b3efdb869f8ff4dab26745f08cc632e16447bb883fe00563e6d762725"
+    },
+    {
+      "name": "ffmpeg-n9.0.2-57-gd838f9f9ae-linux64-lgpl-9.0.tar.xz",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-15-12-40/ffmpeg-n9.0.2-57-gd838f9f9ae-linux64-lgpl-9.0.tar.xz",
+      "sha256": "8cd1fd459581414cac311a5fb90eba89c03459f43b54a801cb5635d21f667931"
+    },
+    {
+      "name": "ffmpeg-n9.0.2-57-gd838f9f9ae-linuxarm64-lgpl-9.0.tar.xz",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-15-12-40/ffmpeg-n9.0.2-57-gd838f9f9ae-linuxarm64-lgpl-9.0.tar.xz",
+      "sha256": "dacb407ad99587058aa6fb5613b096b79b9e25354d7ee79d75766110d0a19c98"
+    },
+    {
+      "name": "numpy-2.2.6-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+      "url": "https://files.pythonhosted.org/packages/f8/35/8c80729f1ff76b3921d5c9487c7ac3de9b2a103b1cd05e905b3090513510/numpy-2.2.6-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+      "sha256": "f2618db89be1b4e05f7a1a847a9c1c0abd63e63a1607d892dd54668dd92faf87"
+    },
+    {
+      "name": "numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/8c/3d/1e1db36cfd41f895d266b103df00ca5b3cbe965184df824dec5c08c6b803/numpy-2.2.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249"
+    },
+    {
+      "name": "numpy-2.2.6.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/76/21/7d2a95e4bba9dc13d043ee156a356c0a8f0c6309dff6b21b4d71a073b8a8/numpy-2.2.6.tar.gz",
+      "sha256": "e29554e2bef54a90aa5cc07da6ce955accb83f21ab5de01a62c8478897b264fd"
+    },
+    {
+      "name": "ffmpeg-d838f9f9ae.tar.gz",
+      "url": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/d838f9f9ae",
+      "sha256": "febe15502944937b8976dd6cc7704867f401c4dc87391811fdb8038a1b32a9b5"
+    },
+    {
+      "name": "ffmpeg-build-recipes-c9fe511.tar.gz",
+      "url": "https://codeload.github.com/FFmpeg-Builds/FFmpeg-Builds/tar.gz/c9fe511",
+      "sha256": "667d3ca6baaae50fd96c2483ca99ef40aa09db94240bdbd9efab7558ba4bafe9"
+    }
+  ]
+}

@@ -2,9 +2,11 @@
 
 按**音频内容**找出重复的音乐文件，网页上看相似率、试听、手动删除。
 
+本仓库维护飞牛 fnOS 原生应用及相关改进。[报告问题或提出建议](https://github.com/wang-st/music-dedupe-fnos/issues/new/choose) · [作者主页](https://github.com/wang-st)。右上角「关于」可查看赞赏码和反馈入口。
+
 文件名、ID3 标签、封面、码率、容器格式全都不可信也没关系 —— 判断只看声音本身。
 
-[![CI](https://github.com/OWNER/music-dedupe/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/music-dedupe/actions/workflows/ci.yml)
+[![CI](https://github.com/wang-st/music-dedupe-fnos/actions/workflows/ci.yml/badge.svg)](https://github.com/wang-st/music-dedupe-fnos/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![依赖](https://img.shields.io/badge/运行时依赖-numpy%20%2B%20ffmpeg-green)
@@ -32,6 +34,10 @@ The UI and docs are in Chinese. Open an issue if you want them translated.
 
 > [!CAUTION]
 > 这个服务能**删除你的音乐文件**。默认只应在**内网**使用。不要直接暴露到公网，除非设置了 `AUTH_TOKEN` 或放在带认证的反代后面。详见 [SECURITY.md](SECURITY.md)。
+
+### 飞牛原生应用（开发中）
+
+**飞牛原生应用**：已提供面向 fnOS 1.2.1011 的 x86_64 / ARM64 双架构源码、离线组件准备脚本和打包脚本，见 [fnos/README.md](fnos/README.md)。x86 测试包待 NAS 实机验收，尚未发布应用市场。
 
 ### Docker 部署
 
@@ -69,7 +75,7 @@ services:
 docker compose up -d
 ```
 
-打开 <http://localhost:18080>，点右上角「开始扫描」。
+打开 <http://localhost:18080>，点右上角「新建扫描」，选择要扫描的文件夹后开始。
 
 **部署到 NAS**：飞牛 fnOS 用仓库里的 `docker-compose.fnos.yml`（路径、权限、资源限制都预设好了），详见 [docs/fnos.md](docs/fnos.md)。群晖 / 威联通同理，把路径换成对应的共享文件夹即可。
 
@@ -144,7 +150,9 @@ MUSIC_DIRS=~/Music DATA_DIR=./data PORT=18080 python -m app.server
 
 ## 页面能干什么
 
+- **扫描前选择文件夹** —— 支持多目录，并记住上次选择。飞牛原生版从系统目录选择器选择并授权；Docker / 本机版可浏览部署方配置的 `MUSIC_DIRS` 及其子目录。扫描只处理本次所选范围，未改动且分析参数一致的文件继续使用缓存。旧版索引首次升级时需为所选范围重新分析一次。
 - **重复分组** —— 每组按「无损 > 高码率 > 大文件」推荐一个保留项，其余标出相似率。可以试听（支持拖进度条）后再决定。**结果是边扫边出的**，不用等整轮跑完
+- **分组排序** —— 默认按最新发现排序，扫描中新发现的重复或新增成员的分组排在前面，方便边扫边处理；也可切换为「按可回收容量」。排序选择会保存在当前浏览器；重扫确认已有配对不会改变其发现时间。升级前的结果没有发现时间，排在新增结果后面。
 - **全部歌曲** —— 分页 + 搜索（文件名/标题/歌手/专辑）+ 排序
 - **回收站** —— 删除默认是移入 `/data/trash`，随时可恢复。恢复不需要重新扫描（指纹是软删除，留在库里的）。也可以选「永久删除」直接从磁盘删掉，不进回收站
 - **停止** —— 扫描和比对随时能中断，正在跑的 ffmpeg 会被直接杀掉，不用等这一轮跑完
@@ -194,11 +202,11 @@ python -m app.cli --data ./data settings --set max_offset=120 --set dur_toleranc
 
 ### 只能由部署方决定的（环境变量）
 
-这几项**故意不放在页面上**：音乐目录如果能在页面改，等于开放任意路径访问。
+这些部署设置不在页面上修改。`MUSIC_DIRS` 决定 Docker / 本机版可访问的范围，扫描时可在此范围内选择子目录；飞牛原生版使用系统授予的目录权限。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `MUSIC_DIRS` | `/music` | 音乐目录，多个用 `:` 分隔 |
+| `MUSIC_DIRS` | `/music` | 允许选择的音乐根目录，多个用 `:` 分隔 |
 | `DATA_DIR` | `/data` | 索引库、回收站、封面缓存 |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | 监听地址 |
 | `AUTH_TOKEN` | 空 | 设了之后所有 API 都要带 token |
@@ -313,7 +321,7 @@ legacy/
 └── music-dedupe.mjs  最早的 Node 版 CLI，功能同第 1-3 层，留作参考
 ```
 
-Python 侧只依赖 numpy，前端零依赖零构建。
+Python 侧只依赖 numpy，前端无需构建；飞牛目录选择使用随包提供的官方 Web SDK。
 
 ## 许可
 

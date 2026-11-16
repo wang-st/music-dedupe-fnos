@@ -12,6 +12,7 @@ from app import engine
 from app import settings as settings_mod
 from app.scanner import Scanner, build_groups, walk
 from tests.conftest import needs_ffmpeg
+from tests.test_store_settings import fake_stat, sample
 
 
 def run_scan(scanner, full=False, timeout=180):
@@ -56,6 +57,30 @@ def test_walk_missing_dir_is_quiet(tmp_path):
 
 
 # ---------------------------------------------------------------- 端到端
+
+def test_groups_sort_by_latest_discovery_and_new_members(store):
+    ids = [store.upsert(f"/music/{i}.mp3", fake_stat(size=size), sample())
+           for i, size in enumerate([5000, 5000, 1000, 1000, 5000])]
+    round_id = store.next_round()
+    store.add_pairs([engine.Candidate(ids[0], ids[1], 0.1)], round_id)
+    store.conn().execute("UPDATE pairs SET discovered_at = 100")
+    store.add_pairs([engine.Candidate(ids[2], ids[3], 0.1)], round_id)
+
+    assert [g["id"] for g in build_groups(store, 0.22)] == [ids[2], ids[0]]
+    assert [g["id"] for g in build_groups(store, 0.22, "wasted")] == [ids[0], ids[2]]
+    assert [g["id"] for g in build_groups(store, 0.22, "newest")] == [ids[2], ids[0]]
+
+    store.add_pairs([engine.Candidate(ids[0], ids[1], 0.05)], store.next_round())
+    assert build_groups(store, 0.22, "newest")[0]["id"] == ids[2]
+
+    store.conn().execute("UPDATE pairs SET discovered_at = 200 WHERE a = ?", (ids[2],))
+    store.add_pairs([engine.Candidate(ids[1], ids[4], 0.3)], round_id)
+    assert build_groups(store, 0.22, "newest")[0]["id"] == ids[2]
+    assert build_groups(store, 0.35, "newest")[0]["id"] == ids[0]
+
+    store.set_present(ids[4], False)
+    assert build_groups(store, 0.35, "newest")[0]["id"] == ids[2]
+
 
 @needs_ffmpeg
 def test_full_scan_finds_the_right_group(library, store):
@@ -329,3 +354,32 @@ def test_find_pairs_handles_single_track():
         np.zeros((1, engine.SCREEN_LEN), dtype=np.uint32),
         np.array([True]), lambda _: None)
     assert pairs == []
+
+
+@needs_ffmpeg
+def test_switching_scope_reanalyzes_each_files_old_parameters(library, store):
+    first = str(library / "下载")
+    second = str(library / "专辑")
+    scanner = Scanner(store, [first])
+    run_scan(scanner)
+    assert len(store.matchable()) == 2
+
+    settings_mod.save(store, {"min_duration": 20})
+    scanner.roots = [second]
+    run_scan(scanner)
+    assert store.matchable() == []
+
+    # 模拟重启后重新选择旧目录，全库的参数版本此时已被第二个目录更新。
+    scanner = Scanner(store, [first])
+    result = run_scan(scanner)
+    assert result["last_result"]["analyzed"] == 2
+    assert store.matchable() == []
+    assert all(store.load_fp(row["id"]) is None for row in store.list_tracks()["items"])
+    assert run_scan(scanner)["last_result"]["analyzed"] == 0
+
+    settings_mod.save(store, {"min_duration": 0})
+    run_scan(scanner)
+    scanner.roots = [second]
+    assert run_scan(scanner)["last_result"]["analyzed"] == 2
+    assert len(store.matchable()) == 2
+    assert run_scan(scanner)["last_result"]["analyzed"] == 0

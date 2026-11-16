@@ -82,9 +82,11 @@ class Scanner:
         self.cancel.clear()
         return True
 
-    def start(self, full: bool = False) -> bool:
+    def start(self, full: bool = False, roots: list[str] | None = None) -> bool:
         if not self._begin("scanning", "正在列出文件…"):
             return False
+        if roots is not None:
+            self.roots = roots
         self.thread = threading.Thread(target=self._run, args=(full,), daemon=True)
         self.thread.start()
         return True
@@ -145,7 +147,7 @@ class Scanner:
 
             missing = self.store.mark_present(set(files))
 
-            known = self.store.known()
+            known = self.store.known(sig)
             todo = []
             for path in files:
                 try:
@@ -178,7 +180,7 @@ class Scanner:
                         return None
                     except Exception as exc:
                         data = {"error": f"{type(exc).__name__}: {exc}"}
-                    self.store.upsert(path, st, data)
+                    self.store.upsert(path, st, data, analyze_signature=sig)
                     return path
 
                 with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -311,7 +313,7 @@ class Scanner:
 
 # ---------------------------------------------------------------- 分组
 
-def build_groups(store: Store, threshold: float) -> list[dict]:
+def build_groups(store: Store, threshold: float, sort: str = "newest") -> list[dict]:
     """按阈值把配对连成组，每组挑一个推荐保留项。
 
     阈值是查询时才应用的 —— 配对结果按更宽的 ceiling 存着，
@@ -338,10 +340,13 @@ def build_groups(store: Store, threshold: float) -> list[dict]:
     # 每首歌跟组里其他成员的最小 BER，用来给它标相似率
     best: dict[int, float] = {}
     adjacency: dict[int, dict[int, float]] = {}
+    discovered: dict[int, float] = {}
     for r in pairs:
         a, b, ber = r["a"], r["b"], r["ber"]
         if a not in tracks or b not in tracks:
             continue
+        root = uf.find(a)
+        discovered[root] = max(discovered.get(root, 0.0), r["discovered_at"])
         for x, y in ((a, b), (b, a)):
             near = adjacency.setdefault(x, {})
             near[y] = min(near.get(y, 1.0), ber)
@@ -375,8 +380,12 @@ def build_groups(store: Store, threshold: float) -> list[dict]:
             "id": min(members),
             "count": len(out),
             "wasted": sum(t["size"] for t in out[1:]),
+            "discovered_at": discovered.get(uf.find(members[0]), 0.0),
             "items": out,
         })
 
-    groups.sort(key=lambda g: -g["wasted"])
+    if sort == "wasted":
+        groups.sort(key=lambda g: -g["wasted"])
+    else:
+        groups.sort(key=lambda g: (-g["discovered_at"], -g["id"]))
     return groups

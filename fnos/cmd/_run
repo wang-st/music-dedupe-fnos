@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+for candidate in /var/apps/python312/target/bin/python3 /var/apps/python312/bin/python3; do
+    if [ -x "$candidate" ]; then
+        exec "$candidate" "${TRIM_APPDEST:?}/service.py" "$@"
+    fi
+done
+printf '%s\n' '找不到飞牛 Python 3.12，请先在应用中心安装 python312。' >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+exit 1
