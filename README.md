@@ -37,7 +37,7 @@ The UI and docs are in Chinese. Open an issue if you want them translated.
 
 ### 飞牛原生应用（开发中）
 
-**飞牛原生应用**：已提供面向 fnOS 1.2.1011 的 x86_64 / ARM64 双架构源码、离线组件准备脚本和打包脚本，见 [fnos/README.md](fnos/README.md)。x86 测试包待 NAS 实机验收，尚未发布应用市场。
+**飞牛原生应用**：已提供面向 fnOS 1.2.1011 的 x86_64 / ARM64 双架构源码、离线组件准备脚本和打包脚本，见 [fnos/README.md](fnos/README.md)。x86_64 / ARM64 测试包可从 [v0.1.2 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2) 下载。两种架构仍待飞牛实机验收，尚未发布应用市场。
 
 ### Docker 部署
 

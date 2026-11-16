@@ -1,6 +1,6 @@
 [project]
 name = "music-dedupe"
-version = "0.1.1"
+version = "0.1.2"
 description = "按音频内容找出重复的音乐文件，带网页界面"
 readme = "README.md"
 requires-python = ">=3.11"
