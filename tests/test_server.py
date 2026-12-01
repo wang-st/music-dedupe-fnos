@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -63,22 +64,17 @@ def call(base, path, method="GET", body=None, headers=None, raw=False):
         return e.code, e.read()
 
 
-def job_and_wait(base, path, body=None, timeout=60):
-    """挪文件的接口都是异步的：提交拿到 202，进度另外查。"""
-    status, r = call(base, path, "POST", body if body is not None else {})
+def delete_and_wait(base, ids):
+    status, r = call(base, "/api/delete", "POST", {"ids": ids, "mode": "permanent"})
     assert status == 202 and r["started"] is True, r
-    deadline = time.time() + timeout
+    deadline = time.time() + 60
     while time.time() < deadline:
         _, d = call(base, "/api/delete/status")
         if not d["running"]:
             assert d["error"] is None, d["error"]
             return d
         time.sleep(0.05)
-    raise AssertionError(f"{path} 超时")
-
-
-def delete_and_wait(base, ids, mode="trash", timeout=60):
-    return job_and_wait(base, "/api/delete", {"ids": ids, "mode": mode}, timeout)
+    raise AssertionError("永久删除超时")
 
 
 def scan_and_wait(base, timeout=120, roots=None):
@@ -139,6 +135,102 @@ def test_scan_groups_and_tracks(app_server):
     assert t["total"] == 4
     _, t = call(base, "/api/tracks?q=夜曲")
     assert t["total"] >= 1
+
+
+@needs_ffmpeg
+def test_scan_keeps_cover_diagnostics_as_one_warning(app_server):
+    _, app, base, music = app_server
+    path = music / "坏封面.mp3"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=3",
+         "-map_metadata", "-1", "-id3v2_version", "0", str(path)], check=True)
+    # 添加一个声明长度超过实际数据的 JPEG APP 段，MP3 音频仍然有效。
+    picture = b"\x00image/jpeg\x00\x03\x00\xff\xd8\xff\xe0\xff\xff" + b"\x00" * 20
+    frame = b"APIC" + len(picture).to_bytes(4, "big") + b"\x00\x00" + picture
+    path.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00" + bytes([len(frame)]) + frame + path.read_bytes())
+    scan_and_wait(base)
+
+    assert call(base, "/api/logs?level=error")[1]["total"] == 0
+    assert call(base, "/api/tracks/failed")[1]["total"] == 0
+    track, = call(base, "/api/tracks?q=坏封面")[1]["items"]
+    assert app.store.load_fp(track["id"]) is not None
+    status, logs = call(base, "/api/logs?level=warning")
+    assert status == 200
+    log, = logs["items"]
+    assert log["path"] == str(path)
+    assert "ffmpeg 退出码 0" in log["message"] and "ffprobe 退出码 0" in log["message"]
+
+    assert call(base, f"/api/track/{track['id']}/cover", raw=True)[0] == 200
+    assert call(base, "/api/logs?level=error")[1]["total"] == 0
+    assert call(base, "/api/logs?level=warning")[1]["items"][0]["message"].startswith("提取封面")
+    assert call(base, "/api/logs/clear", "POST", {"level": "warning"})[0] == 200
+    assert call(base, "/api/logs?level=warning")[1]["total"] == 0
+
+
+@needs_ffmpeg
+def test_failed_tracks_can_be_managed_independently_of_logs(app_server):
+    server, app, base, music = app_server
+    bad = music / "坏文件.mp3"
+    bad.write_text("not an MP3")
+    scan_and_wait(base)
+
+    status, failed = call(base, "/api/tracks/failed")
+    assert status == 200 and failed["total"] == 1
+    track, = failed["items"]
+    assert (track["path"], track["error"]) == (str(bad), "无法解析")
+
+    _, logs = call(base, "/api/logs?level=error")
+    log, = logs["items"]
+    assert log["path"] == str(bad)
+    heading, detail = log["message"].split("\n", 1)
+    assert heading == "分析文件失败：无法解析"
+    assert detail.startswith("ffprobe 退出码 ") and bad.name in detail
+    reopened = server.App(app.cfg)
+    assert reopened.store.list_logs("error", 1, 50)["items"] == [log]
+
+    assert call(base, "/api/logs/delete", "POST", {"ids": [log["id"]]})[0] == 200
+    assert call(base, "/api/logs?level=error")[1]["total"] == 0
+    assert call(base, "/api/tracks/failed")[1]["total"] == 1
+
+    assert delete_and_wait(base, [track["id"]])["removed"] == 1
+    assert not bad.exists()
+    assert call(base, "/api/tracks/failed")[1]["total"] == 0
+
+    assert delete_and_wait(base, [track["id"]])["failedCount"] == 1
+    assert call(base, "/api/logs?level=error")[1]["total"] == 1
+    assert call(base, "/api/logs/clear", "POST", {"level": "error"})[0] == 200
+    assert call(base, "/api/logs?level=error")[1]["total"] == 0
+    _, operations = call(base, "/api/logs?level=operation")
+    assert [item["message"] for item in operations["items"] if item["path"] == str(bad)] == ["永久删除"]
+    _, first = call(base, "/api/logs?size=1")
+    _, second = call(base, "/api/logs?page=2&size=1")
+    assert first["items"][0]["id"] > second["items"][0]["id"]
+    assert call(base, "/api/logs/clear", "POST", {"level": ""})[0] == 200
+    assert call(base, "/api/logs")[1]["total"] == 0
+
+
+@needs_ffmpeg
+def test_failed_list_hides_files_moved_after_scan(app_server, tmp_path):
+    _, app, base, music = app_server
+    bad = music / "坏文件.mp3"
+    bad.write_text("not audio")
+    scan_and_wait(base)
+    track, = call(base, "/api/tracks/failed")[1]["items"]
+    logs = call(base, "/api/logs?level=error")[1]["items"]
+    assert logs
+
+    moved = tmp_path / bad.name
+    bad.rename(moved)
+    failed = call(base, "/api/tracks/failed")[1]
+    assert failed["total"] == 0 and failed["items"] == []
+    assert call(base, "/api/status")[1]["stats"]["failed"] == 0
+    assert app.store.get(track["id"])["present"] == 0
+    assert call(base, "/api/logs?level=error")[1]["items"] == logs
+    assert moved.read_text() == "not audio"
+
+    moved.rename(bad)
+    scan_and_wait(base)
+    assert [row["id"] for row in call(base, "/api/tracks/failed")[1]["items"]] == [track["id"]]
 
 
 @needs_ffmpeg
@@ -278,6 +370,7 @@ def test_cover_is_cached_and_never_404s(app_server):
     assert status == 200 and len(body) > 0
     cached = os.listdir(app.cfg.cover_dir)
     assert cached, "抽出来的结果应该落盘缓存"
+    assert call(base, "/api/logs?level=error")[1]["total"] == 0
 
     # 第二次必须直接吃缓存，不再起 ffmpeg
     app.cover_slots = None                 # 再进 ffmpeg 分支就会 AttributeError
@@ -369,27 +462,24 @@ def test_full_stream_and_head(app_server):
 
 # ---------------------------------------------------------------- 删除流程
 
+
 @needs_ffmpeg
-def test_trash_restore_roundtrip(app_server):
-    _, _, base, _music = app_server
-    scan_and_wait(base)
+def test_old_trash_routes_are_gone_and_user_data_is_preserved(app_server):
+    server, app, base, music = app_server
+    stored = Path(app.cfg.data_dir) / "trash" / "old.mp3"
+    stored.parent.mkdir()
+    stored.write_bytes(b"legacy audio")
+    with app.store.write() as conn:
+        conn.execute("CREATE TABLE trash (id INTEGER PRIMARY KEY, orig_path TEXT, trash_path TEXT)")
+        conn.execute("INSERT INTO trash VALUES (1, ?, ?)", (str(music / "old.mp3"), str(stored)))
 
-    victim = call(base, "/api/groups")[1]["groups"][0]["items"][1]
-    path = victim["path"]
-    assert os.path.exists(path)
-
-    d = delete_and_wait(base, [victim["id"]])
-    assert d["removed"] == 1 and d["failed"] == []
-    assert not os.path.exists(path), "文件应该已经被移走"
-
-    _, t = call(base, "/api/trash")
-    assert len(t["items"]) == 1
-
-    d = job_and_wait(base, "/api/trash/restore", {"ids": [t["items"][0]["id"]]})
-    assert d["removed"] == 1 and d["failed"] == []
-    assert os.path.exists(path), "恢复后文件应该回到原位"
-    # 软删除：不需要重扫就应该重新出现在分组里
-    assert len(call(base, "/api/groups")[1]["groups"][0]["items"]) == 3
+    reopened = server.App(app.cfg)
+    assert "trashed" not in call(base, "/api/status")[1]["stats"]
+    assert call(base, "/api/trash")[0] == 404
+    assert call(base, "/api/trash/restore", "POST", {"ids": [1]})[0] == 404
+    assert reopened.store.conn().execute("SELECT trash_path FROM trash").fetchone()[0] == str(stored)
+    assert stored.read_bytes() == b"legacy audio"
+    assert not (music / "old.mp3").exists()
 
 
 @needs_ffmpeg
@@ -401,25 +491,26 @@ def test_delete_requires_ids(app_server):
 
 @needs_ffmpeg
 def test_delete_returns_before_finishing(app_server, monkeypatch):
-    """接口必须提交即返回：几百首跨盘移动能跑几分钟，同步做完必超时。"""
+    """删除任务提交后，接口应立即返回。"""
     _, app, base, _ = app_server
     scan_and_wait(base)
     tid = call(base, "/api/tracks")[1]["items"][0]["id"]
 
     slow = threading.Event()
-    real = app._trash_one
-    monkeypatch.setattr(app, "_trash_one",
+    real = app._remove_one
+    monkeypatch.setattr(app, "_remove_one",
                         lambda t: (slow.wait(10), real(t))[1])
 
     t0 = time.time()
-    status, r = call(base, "/api/delete", "POST", {"ids": [tid]})
+    payload = {"ids": [tid], "mode": "permanent"}
+    status, r = call(base, "/api/delete", "POST", payload)
     assert status == 202 and r["started"] is True
     assert time.time() - t0 < 2, "接口不该等删除做完"
 
     _, d = call(base, "/api/delete/status")
     assert d["running"] is True and d["total"] == 1
     # 同一时间只跑一批，第二次提交要被挡回去
-    assert call(base, "/api/delete", "POST", {"ids": [tid]})[0] == 409
+    assert call(base, "/api/delete", "POST", payload)[0] == 409
 
     slow.set()
     deadline = time.time() + 30
@@ -429,28 +520,23 @@ def test_delete_returns_before_finishing(app_server, monkeypatch):
 
 
 @needs_ffmpeg
-def test_permanent_delete_skips_trash(app_server):
-    _, _, base, _ = app_server
+def test_only_explicit_permanent_delete_removes_music(app_server):
+    _, app, base, _ = app_server
     scan_and_wait(base)
     victim = call(base, "/api/tracks")[1]["items"][0]
-    d = delete_and_wait(base, [victim["id"]], mode="permanent")
+    ids = [victim["id"]]
+    for payload in ({"ids": ids}, {"ids": ids, "mode": "trash"}):
+        status, error = call(base, "/api/delete", "POST", payload)
+        assert status == 400
+        assert "只支持永久删除" in json.loads(error)["error"]
+        assert Path(victim["path"]).is_file()
+        assert app.delete_status()["mode"] == ""
 
+    d = delete_and_wait(base, ids)
     assert d["removed"] == 1 and d["failed"] == []
     assert not os.path.exists(victim["path"]), "文件应该已经从磁盘上没了"
-    assert call(base, "/api/trash")[1]["items"] == [], "永久删除不该进回收站"
-    assert call(base, "/api/tracks")[1]["total"] == 3
-
-
-@needs_ffmpeg
-def test_empty_trash_removes_index_rows(app_server):
-    _, _, base, _ = app_server
-    scan_and_wait(base)
-    victim = call(base, "/api/groups")[1]["groups"][0]["items"][1]
-    delete_and_wait(base, [victim["id"]])
-
-    d = job_and_wait(base, "/api/trash/empty")
-    assert d["removed"] == 1
-    assert call(base, "/api/trash")[1]["items"] == []
+    assert app.store.get(victim["id"]) is None
+    assert not (Path(app.cfg.data_dir) / "trash").exists()
     assert call(base, "/api/tracks")[1]["total"] == 3
 
 
@@ -499,73 +585,3 @@ def test_page_itself_is_not_gated(token_server):
 @needs_ffmpeg
 def test_delete_is_gated_by_token(token_server):
     assert call(token_server, "/api/delete", "POST", {"ids": [1]})[0] == 401
-
-
-# ---------------------------------------------------------------- 数据持久化
-
-def test_dockerfile_declares_no_volume():
-    """Dockerfile 里不该有 VOLUME。
-
-    有 VOLUME 的话，用户忘记挂载 /data 时索引会写进匿名卷，
-    容器一重建就换成新卷 —— 扫了几万首的索引静默消失，还留下孤儿卷。
-    改成启动时警告（warn_if_data_not_mounted），别让 Docker 悄悄兜底。
-    """
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "Dockerfile"), encoding="utf-8") as fh:
-        lines = [ln.strip() for ln in fh]
-    assert not any(ln.startswith("VOLUME") for ln in lines), \
-        "Dockerfile 不该声明 VOLUME，见 warn_if_data_not_mounted 的注释"
-
-
-def test_warn_when_data_not_mounted(capsys, tmp_path, monkeypatch):
-    monkeypatch.setenv("MUSIC_DIRS", str(tmp_path / "music"))
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
-    cfg = server_mod.Config()
-
-    # 装成在容器里，且 /data 与根文件系统同设备（也就是没挂出来）
-    monkeypatch.setattr(os.path, "exists", lambda _p: True)
-    monkeypatch.setattr(os, "stat", lambda _p: type("S", (), {"st_dev": 1})())
-
-    server_mod.warn_if_data_not_mounted(cfg)
-    assert "没有挂载到宿主机" in capsys.readouterr().out
-
-
-def test_no_warning_outside_container(capsys, tmp_path, monkeypatch):
-    monkeypatch.setenv("MUSIC_DIRS", str(tmp_path / "music"))
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
-    cfg = server_mod.Config()
-    monkeypatch.setattr(os.path, "exists", lambda p: p != "/.dockerenv")
-    server_mod.warn_if_data_not_mounted(cfg)
-    assert capsys.readouterr().out == "", "不在容器里就不该刷这个警告"
-
-
-@needs_ffmpeg
-def test_restore_outside_current_scope_stays_out_of_results(app_server):
-    _, app, base, music = app_server
-    first, second = music / "下载", music / "专辑"
-    scan_and_wait(base, roots=[str(first)])
-    victim = call(base, "/api/tracks")[1]["items"][0]
-    original = victim["path"]
-    payload = Path(original).read_bytes()
-    delete_and_wait(base, [victim["id"]])
-    trash_id = call(base, "/api/trash")[1]["items"][0]["id"]
-
-    scan_and_wait(base, roots=[str(second)])
-    result = job_and_wait(base, "/api/trash/restore", {"ids": [trash_id]})
-    assert result["removed"] == 1 and result["failed"] == []
-    assert Path(original).read_bytes() == payload
-    assert call(base, "/api/trash")[1]["items"] == []
-    assert app.store.get(victim["id"])["present"] == 0
-    tracks = call(base, "/api/tracks")[1]
-    assert tracks["total"] == 2
-    assert all(track["path"].startswith(str(second) + "/") for track in tracks["items"])
-    assert all(app.store.get(row["id"])["path"].startswith(str(second) + "/")
-               for row in app.store.matchable())
-
-    assert app.scanner.rematch()
-    app.scanner.thread.join(30)
-    assert app.scanner.snapshot()["last_result"]["tracks"] == 2
-    scan = scan_and_wait(base, roots=[str(first)])
-    assert scan["last_result"]["analyzed"] == 0
-    assert app.store.get(victim["id"])["present"] == 1
-    assert call(base, "/api/groups")[1]["totalGroups"] == 1

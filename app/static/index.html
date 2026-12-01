@@ -44,7 +44,7 @@ h1{font-size:23px;letter-spacing:-.6px;margin:0;font-weight:700}
 .progress>i{display:block;height:100%;background:var(--accent);width:0;transition:width .3s}
 .phase{font-size:12px;color:var(--dim);margin-top:6px}
 
-nav{display:flex;gap:5px;padding:5px;background:var(--chip);border-radius:12px;
+nav{display:flex;flex-wrap:wrap;gap:5px;padding:5px;background:var(--chip);border-radius:12px;
   width:fit-content;margin:26px 0 20px}
 nav button{border:none;background:transparent;padding:8px 22px;color:var(--dim);box-shadow:none}
 nav button.on{color:var(--accent);background:var(--panel);font-weight:600;box-shadow:var(--shadow)}
@@ -83,9 +83,6 @@ th,td{text-align:left;padding:9px 12px;border-top:1px solid var(--line);
 #tab-tracks td:nth-child(4){width:58px}
 #tab-tracks td:nth-child(6){width:72px}
 #tab-tracks td:nth-child(8){width:46px;padding:4px;text-align:center}
-/* 回收站表格 */
-#tab-trash td:nth-child(1){width:34px;padding:9px 4px;text-align:center}
-#tab-trash td:nth-child(5){width:72px}
 th{background:var(--chip);color:var(--dim);font-weight:600;border-top:none;font-size:12px}
 
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--panel);
@@ -195,6 +192,12 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
   border:1px solid var(--line);border-radius:10px;font-size:13px;font-weight:600;text-decoration:none}
 .about-links a:hover{border-color:var(--accent);background:var(--chip)}
 .about-links a:last-child{color:#fff;background:linear-gradient(135deg,#8064ed,#6145d8);border-color:transparent}
+.review-list .item{flex-wrap:wrap}
+.review-list .name,.review-list .sub,.review-list .err{white-space:normal;overflow-wrap:anywhere}
+.review-list .meta{min-width:min(200px,100%)}
+#failedTracks .sub{display:block}
+#logs .name{white-space:pre-wrap}
+#dismissDonation{margin-top:4px}
 </style>
 </head>
 <body>
@@ -232,7 +235,8 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
 <nav>
   <button data-tab="groups" class="on">重复分组</button>
   <button data-tab="tracks">全部歌曲</button>
-  <button data-tab="trash">回收站</button>
+  <button data-tab="failed">解析失败<span id="failedCount"></span></button>
+  <button data-tab="logs">日志</button>
   <button data-tab="settings">设置</button>
 </nav>
 
@@ -252,6 +256,34 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
     </div>
     <div id="groups"></div>
     <div class="pager" id="gpager"></div>
+  </section>
+
+  <section id="tab-failed" hidden>
+    <div class="toolbar">
+      <span class="stats" id="failedSummary"></span>
+      <span class="spacer"></span>
+      <label><input type="checkbox" id="selectFailedPage" disabled> 全选本页</label>
+      <button id="deleteFailed" class="danger" disabled>永久删除</button>
+    </div>
+    <div id="failedTracks" class="review-list"></div>
+    <div class="pager" id="failedPager"></div>
+  </section>
+
+  <section id="tab-logs" hidden>
+    <div class="toolbar">
+      <select id="logLevel" aria-label="日志类型">
+        <option value="">全部日志</option>
+        <option value="operation">操作日志</option>
+        <option value="warning">警告日志</option>
+        <option value="error">报错日志</option>
+      </select>
+      <span class="stats" id="logCount"></span>
+      <span class="spacer"></span>
+      <button id="refreshLogs">刷新</button>
+      <button id="clearLogs" class="danger" disabled>清空当前类型</button>
+    </div>
+    <div id="logs" class="review-list"></div>
+    <div class="pager" id="logsPager"></div>
   </section>
 
   <section id="tab-tracks" hidden>
@@ -274,23 +306,13 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
   <section id="tab-settings" hidden>
     <div class="panel" id="settings"></div>
   </section>
-
-  <section id="tab-trash" hidden>
-    <div class="toolbar">
-      <span class="stats" id="rsum"></span>
-      <span class="spacer"></span>
-      <button id="restoreSel">恢复选中</button>
-      <button id="emptyTrash" class="danger">清空回收站</button>
-    </div>
-    <div id="trash"></div>
-  </section>
 </main>
 
 <dialog id="aboutDialog" class="about-dialog" aria-labelledby="aboutTitle">
   <div class="dialog-body">
     <div class="dialog-heading"><h2 id="aboutTitle">关于音乐去重</h2>
       <button id="closeAbout" class="ghost" aria-label="关闭关于">×</button></div>
-    <p class="dialog-intro">按音频内容整理重复音乐 · 作者 wr</p>
+    <p class="dialog-intro" id="aboutIntro">按音频内容整理重复音乐 · 作者 wr</p>
   </div>
   <div class="about-content">
     <div class="donation-card"><img id="donateQr" alt="微信赞赏码" width="544" height="569"></div>
@@ -299,6 +321,7 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
       <a href="https://github.com/wang-st" target="_blank" rel="noopener noreferrer">作者主页</a>
       <a href="https://github.com/wang-st/music-dedupe-fnos/issues/new/choose" target="_blank" rel="noopener noreferrer">反馈建议</a>
     </div>
+    <button id="dismissDonation" class="ghost" hidden>暂不赞赏</button>
   </div>
 </dialog>
 
@@ -328,13 +351,14 @@ button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid colo
   </div>
   <span class="spacer"></span>
   <span id="selInfo"></span>
-  <button id="doTrash" class="danger">移入回收站</button>
-  <button id="doPerm" style="display:none" title="直接从磁盘删掉，不进回收站">永久删除</button>
+  <button id="doPerm" class="danger" hidden>永久删除</button>
 </div>
 
 <script>
 const $ = s => document.querySelector(s);
 const APP_BASE = location.pathname.replace(/\/(?:index\.html)?$/, '');
+const DONATION_SEEN = 'md_donation_decodes:' + APP_BASE;
+const DONATION_FIRST = 1000, DONATION_STEP = 5000;
 // 没有内嵌封面时用它顶掉浏览器的「破图」图标，占位块才不会难看
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
@@ -371,6 +395,8 @@ function askToken() {
 const sel = new Map();            // id -> {size, name}
 let cfg = {}, groups = [], page = 1, statusTimer = null;
 let scanning = false, lastGroupRefresh = 0, delTimer = null;
+let donationMilestone = 0;
+let failedPage = 1, logPage = 1;
 // 分组也要分页：几千组一次全渲染出来，浏览器会直接卡住
 let gpage = 1, gtotal = 0, gsize = 50;
 const GROUPS_PER_PAGE = 50;
@@ -479,6 +505,11 @@ async function handleFolderAction(button) {
       lastGroupRefresh = Date.now();
       sel.clear(); renderGroups(); refreshBar(); renderScope();
       $('#tracks').innerHTML = '<div class="empty">正在读取所选文件夹的音乐…</div>';
+      failedPage = 1;
+      $('#failedTracks').innerHTML = $('#tracks').innerHTML;
+      $('#failedSummary').textContent = '';
+      $('#failedPager').innerHTML = '';
+      updateFailedActions(0);
       $('#tsum').textContent = '正在更新…';
       $('#pager').innerHTML = '';
       $('#gsum').textContent = '';
@@ -504,10 +535,8 @@ async function poll() {
     : s.finished_at ? '可以继续整理，或开始下一次扫描' : '选好文件夹，就可以开始了';
   $('#taskBadge').textContent = s.running ? '扫描进行中' : '准备就绪';
   $('#taskBadge').classList.toggle('running', !!s.running);
-  $('#stats').textContent =
-    `${st.tracks || 0} 首 · ${fmtBytes(st.bytes || 0)}` +
-    (st.failed ? ` · ${st.failed} 首无法解析` : '') +
-    (st.trashed ? ` · 回收站 ${st.trashed}` : '');
+  $('#stats').textContent = `${st.tracks || 0} 首 · ${fmtBytes(st.bytes || 0)}`;
+  $('#failedCount').textContent = st.failed ? ` ${st.failed}` : '';
 
   const running = s.running;
   $('#btnScan').disabled = running;
@@ -526,51 +555,84 @@ async function poll() {
 
   scanning = running;
   if (running) {
+    watch();
     // 结果是边算边落库的，扫描期间也刷新，让用户看着重复一点点冒出来。
     // 不跟状态同频（那是 800ms），大库上 build_groups 没必要跑那么勤。
     if (Date.now() - lastGroupRefresh > 4000) {
       lastGroupRefresh = Date.now();
       loadGroups();
       if (!$('#tab-tracks').hidden) loadTracks();
+      if (!$('#tab-failed').hidden) loadFailedTracks();
     }
   } else if (statusTimer) {                // 扫完再刷一次拿最终结果
     clearInterval(statusTimer); statusTimer = null;
-    loadGroups();
     if (!$('#tab-tracks').hidden) loadTracks();
+    if (!$('#tab-failed').hidden) loadFailedTracks();
+    if (!$('#tab-logs').hidden) loadLogs();
+    const decoded = s.last_result?.decoded_total;
+    if (s.phase === 'done' && decoded >= DONATION_FIRST) {
+      donationMilestone = DONATION_FIRST
+        + Math.floor((decoded - DONATION_FIRST) / DONATION_STEP) * DONATION_STEP;
+      maybeShowDonation();
+    }
+    await loadGroups();
   }
 }
 
+function donationDue() {
+  return donationMilestone > Number(localStorage.getItem(DONATION_SEEN));
+}
+
+function maybeShowDonation() {
+  if (donationDue() && document.visibilityState === 'visible' &&
+      !scanning && !delTimer && !$('dialog[open]')) {
+    showAbout(true);
+  }
+}
+
+function showAbout(donation = false) {
+  $('#aboutTitle').textContent = donation ? '支持音乐去重' : '关于音乐去重';
+  $('#aboutIntro').textContent = donation ? '如果这个工具对你有帮助，欢迎赞赏支持。' : '按音频内容整理重复音乐 · 作者 wr';
+  $('#dismissDonation').hidden = !donation;
+  $('#aboutDialog').showModal();
+  if (donationDue()) localStorage.setItem(DONATION_SEEN, String(donationMilestone));
+  donationMilestone = 0;
+}
+
 function watch() {
-  if (!statusTimer) statusTimer = setInterval(poll, 800);
+  if (!statusTimer) {
+    donationMilestone = 0;
+    statusTimer = setInterval(poll, 800);
+  }
 }
 
 // ---------------------------------------------------------------- 删除进度
-// 删除接口是提交即返回的（几百首跨盘移动能跑好几分钟），进度在这里轮询。
+// 永久删除任务在后台执行，进度在这里轮询。
 
 async function pollDelete() {
   let d;
   try { d = await api('/api/delete/status'); } catch { return; }
   const box = $('#delPhase');
-  const what = {permanent: '永久删除', restore: '恢复', empty: '清空回收站'}[d.mode]
-            || '移入回收站';
 
   if (d.running) {
-    box.innerHTML = `<span class="warn">正在${what} ${d.done}/${d.total}…</span>`
+    box.innerHTML = `<span class="warn">正在永久删除 ${d.done}/${d.total}…</span>`
       + (d.failedCount ? ` <span class="err">${d.failedCount} 首失败</span>` : '');
     return;
   }
 
   clearInterval(delTimer); delTimer = null;
-  const freed = d.mode === 'restore' ? '' : `，释放 ${fmtBytes(d.bytes)}`;
   box.innerHTML = d.total
-    ? `${what}完成：${d.removed} 首${freed}`
+    ? `永久删除完成：${d.removed} 首，释放 ${fmtBytes(d.bytes)}`
       + (d.failedCount ? ` · <span class="err">${d.failedCount} 首失败</span>` : '')
     : '';
   if (d.error) box.innerHTML += ` <span class="err">${esc(d.error)}</span>`;
   if (d.failed?.length) alert(`${d.failedCount} 首处理失败：\n` +
     d.failed.slice(0, 5).map(f => f.error).join('\n'));
   poll(); loadGroups();
-  if (!$('#tab-trash').hidden) loadTrash();
+  if (!$('#tab-tracks').hidden) loadTracks();
+  if (!$('#tab-failed').hidden) loadFailedTracks();
+  if (!$('#tab-logs').hidden) loadLogs();
+  maybeShowDonation();
 }
 
 function watchDelete() {
@@ -658,8 +720,7 @@ function refreshBar() {
   const n = sel.size;
   const bytes = [...sel.values()].reduce((a, b) => a + b.size, 0);
   $('#selInfo').textContent = n ? `已选 ${n} 首 · ${fmtBytes(bytes)}` : '';
-  $('#doTrash').style.display = n ? '' : 'none';
-  $('#doPerm').style.display = n ? '' : 'none';
+  $('#doPerm').hidden = !n;
   $('#bar2').classList.toggle('on', n > 0 || !$('#au').paused || !!$('#au').src);
 
   // 整组被选中意味着这首歌会彻底消失，值得提醒
@@ -715,7 +776,7 @@ const SCOPES = {
   query:   {t:'立即生效',       d:'改完重新分组即可，不需要重新扫描。'},
   match:   {t:'需要重新配对',   d:'只重跑配对，不会重新解码文件。几万首大约几十秒到两分钟。'},
   analyze: {t:'需要全量重扫',   d:'改的是指纹本身，库里已有的指纹会全部作废，必须重新解码所有文件。'},
-  scan:    {t:'下次扫描时生效', d:'只影响扫描过程本身。'},
+  scan:    {t:'下次运行时生效', d:'控制扫描或重新配对时的并行数。'},
 };
 let schema = [], saved = {}, draft = {};
 
@@ -790,8 +851,6 @@ function renderSettings() {
     <div class="ro"><span>当前扫描文件夹</span><span>${
       esc((cfg.roots || []).join('  '))}</span></div>
     <div class="ro"><span>数据目录 <code>DATA_DIR</code></span><span>${esc(cfg.dataDir || '')}</span></div>
-    <div class="ro"><span>访问令牌 <code>AUTH_TOKEN</code></span><span>${
-      cfg.folderPicker === 'fnos' ? '飞牛管理员会话' : cfg.authRequired ? '已启用' : '未设置'}</span></div>
   </div>`;
 
   $('#settings').innerHTML = html;
@@ -806,13 +865,15 @@ async function saveSettings() {
   renderSettings();
   if (r.needRescan) {
     if (confirm('指纹参数变了，库里已有的指纹全部作废。现在开始全量重扫吗？\n（不重扫的话，查重结果仍是旧参数算出来的。）')) {
-      await api('/api/scan', {method: 'POST',
+      const result = await api('/api/scan', {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({full: true})});
+      if (!result.started) { alert(result.error || '未能开始扫描'); return; }
       watch(); poll();
     }
   } else if (r.needRematch) {
     if (confirm('配对参数变了。现在重新配对吗？\n（只重跑比对，不会重新解码文件。）')) {
-      await api('/api/rematch', {method: 'POST'});
+      const result = await api('/api/rematch', {method: 'POST'});
+      if (!result.started) { alert(result.error || '未能开始配对'); return; }
       watch(); poll();
     }
   } else {
@@ -820,30 +881,123 @@ async function saveSettings() {
   }
 }
 
-// ---------------------------------------------------------------- 回收站
+function renderListPager(id, page, pages, load) {
+  const pager = $('#' + id);
+  pager.innerHTML = pages > 1
+    ? `<button data-prev ${page === 1 ? 'disabled' : ''}>上一页</button>
+       第 ${page} / ${pages} 页
+       <button data-next ${page === pages ? 'disabled' : ''}>下一页</button>` : '';
+  if (pages > 1) {
+    pager.querySelector('[data-prev]').onclick = () => load(page - 1);
+    pager.querySelector('[data-next]').onclick = () => load(page + 1);
+  }
+}
 
-async function loadTrash() {
-  const d = await api('/api/trash');
-  $('#rsum').textContent = `${d.items.length} 项 · ${fmtBytes(
-    d.items.reduce((a, b) => a + b.size, 0))}`;
-  $('#trash').innerHTML = d.items.length ? `<table>
-    <tr><th></th><th>标题</th><th>删除时间</th><th>体积</th><th>原路径</th></tr>
-    ${d.items.map(t => `<tr>
-      <td><input type="checkbox" class="tr" data-id="${t.id}"></td>
-      <td>${esc(t.title || base(t.orig_path))}</td>
-      <td>${new Date(t.deleted_at * 1000).toLocaleString()}</td>
-      <td>${fmtBytes(t.size)}</td>
-      <td title="${esc(t.orig_path)}">${esc(t.rel || t.orig_path)}</td>
-    </tr>`).join('')}</table>` : '<div class="empty">回收站是空的</div>';
+// ---------------------------------------------------------------- 解析失败
+
+function updateFailedActions(total = document.querySelectorAll('.failed-track').length) {
+  const selected = document.querySelectorAll('.failed-track:checked').length;
+  const all = $('#selectFailedPage');
+  all.disabled = !total;
+  all.checked = total > 0 && selected === total;
+  all.indeterminate = selected > 0 && selected < total;
+  $('#deleteFailed').disabled = !selected;
+}
+
+async function loadFailedTracks(page = failedPage) {
+  try {
+    const d = await api('/api/tracks/failed?' + new URLSearchParams({page, size: 50}));
+    if (d.error) throw new Error(d.error);
+    const pages = Math.max(1, Math.ceil(d.total / d.size));
+    if (page > pages) return loadFailedTracks(pages);
+    const selected = new Set(page === failedPage
+      ? [...document.querySelectorAll('.failed-track:checked')].map(c => c.value) : []);
+    failedPage = page;
+    $('#failedCount').textContent = d.total ? ` ${d.total}` : '';
+    $('#failedSummary').textContent = `${d.total} 首解析失败`;
+    $('#failedTracks').innerHTML = d.items.length ? `<div class="group">
+      ${d.items.map(t => `<label class="item">
+        <input type="checkbox" class="failed-track" value="${t.id}" ${selected.has(String(t.id)) ? 'checked' : ''}>
+        <span class="meta"><span class="name">${esc(base(t.path))}</span>
+          <span class="sub">${esc(t.path)} · ${fmtBytes(t.size)}</span></span>
+        <span class="err">${esc(t.error)}</span>
+      </label>`).join('')}</div>` : '<div class="empty">没有解析失败的文件</div>';
+    updateFailedActions(d.items.length);
+    renderListPager('failedPager', page, pages, loadFailedTracks);
+  } catch (error) {
+    $('#failedTracks').textContent = error.message;
+    updateFailedActions(0);
+  }
+}
+
+async function submitTrackDeletion(ids, description) {
+  if (!ids.length || !confirm(
+    `永久删除 ${ids.length} ${description}？文件将从磁盘删除，无法恢复。`)) return false;
+  const r = await api('/api/delete', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ids, mode: 'permanent'}),
+  });
+  if (r.error) { alert(r.error); return false; }
+  watchDelete();
+  return true;
+}
+
+// ---------------------------------------------------------------- 日志
+
+async function loadLogs(page = logPage) {
+  const level = $('#logLevel').value;
+  const labels = {
+    operation: '操作', warning: '<span class="warn">警告</span>', error: '<span class="err">报错</span>',
+  };
+  try {
+    const d = await api('/api/logs?' + new URLSearchParams({level, page, size: 50}));
+    if ($('#logLevel').value !== level) return;
+    if (d.error) throw new Error(d.error);
+    const pages = Math.max(1, Math.ceil(d.total / d.size));
+    if (page > pages) return loadLogs(pages);
+    logPage = page;
+    $('#logCount').textContent = `${d.total} 条`;
+    $('#clearLogs').disabled = !d.total;
+    $('#logs').innerHTML = d.items.length ? `<div class="group">
+      ${d.items.map(log => `<div class="item">
+        <div class="meta">
+          <div class="sub">${esc(new Date(log.created_at * 1000).toLocaleString())}
+            · ${labels[log.level] || '日志'}</div>
+          <div class="name">${esc(log.message)}</div>
+          ${log.path ? `<div class="sub">${esc(log.path)}</div>` : ''}
+        </div>
+        <button class="ghost" data-log-id="${log.id}" aria-label="删除这条日志">删除</button>
+      </div>`).join('')}</div>` : '<div class="empty">暂无日志</div>';
+    renderListPager('logsPager', page, pages, loadLogs);
+  } catch (error) {
+    $('#logs').textContent = error.message;
+    $('#clearLogs').disabled = true;
+  }
+}
+
+async function removeLogs(action, body) {
+  try {
+    const r = await api('/api/logs/' + action, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    if (r.error) throw new Error(r.error);
+    await loadLogs(action === 'clear' ? 1 : logPage);
+  } catch (error) {
+    alert(error.message);
+  }
 }
 
 // ---------------------------------------------------------------- 事件
 
+document.addEventListener('visibilitychange', maybeShowDonation);
+$('#scanDialog').addEventListener('close', maybeShowDonation);
+
 document.addEventListener('click', async e => {
   const t = e.target.closest('button') || e.target;
 
-  if (t.id === 'btnAbout') { $('#aboutDialog').showModal(); return; }
-  if (t.id === 'closeAbout') { $('#aboutDialog').close(); return; }
+  if (t.id === 'btnAbout') { showAbout(); return; }
+  if (t.id === 'closeAbout' || t.id === 'dismissDonation') { $('#aboutDialog').close(); return; }
 
   if (t.id === 'closeScan' || t.id === 'cancelScan') { $('#scanDialog').close(); return; }
   if (t.closest('#scanDialog') && t.matches('button')) { await handleFolderAction(t); return; }
@@ -851,10 +1005,11 @@ document.addEventListener('click', async e => {
 
   if (t.matches('nav button')) {
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b === t));
-    for (const name of ['groups', 'tracks', 'trash', 'settings'])
+    for (const name of ['groups', 'tracks', 'failed', 'logs', 'settings'])
       $('#tab-' + name).hidden = name !== t.dataset.tab;
     if (t.dataset.tab === 'tracks') loadTracks();
-    if (t.dataset.tab === 'trash') loadTrash();
+    if (t.dataset.tab === 'failed') loadFailedTracks();
+    if (t.dataset.tab === 'logs') loadLogs(1);
     if (t.dataset.tab === 'settings') loadSettings();
     return;
   }
@@ -889,47 +1044,43 @@ document.addEventListener('click', async e => {
     poll(); return;
   }
 
-  if (t.id === 'doTrash' || t.id === 'doPerm') {
-    const perm = t.id === 'doPerm';
-    const n = sel.size;
-    if (!confirm(perm
-      ? `永久删除 ${n} 首歌？直接从磁盘删掉，不进回收站，无法恢复。`
-      : `把 ${n} 首歌移入回收站？之后还能恢复。`)) return;
-    const r = await api('/api/delete', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ids: [...sel.keys()], mode: perm ? 'permanent' : 'trash'}),
-    });
-    if (r.error) { alert(r.error); return; }
-    // 后台慢慢删，页面这边立刻放开：选中项已经交出去了，不该还留在界面上
-    sel.clear(); renderGroups(); refreshBar();
-    watchDelete();
+  if (t.id === 'doPerm') {
+    if (await submitTrackDeletion([...sel.keys()], '首歌')) {
+      sel.clear(); renderGroups(); refreshBar();
+    }
+    return;
+  }
+  if (t.id === 'deleteFailed') {
+    const checks = [...document.querySelectorAll('.failed-track:checked')];
+    if (await submitTrackDeletion(checks.map(c => +c.value), '首解析失败的文件')) {
+      for (const c of checks) {
+        c.checked = false;
+        sel.delete(+c.value);
+      }
+      updateFailedActions();
+      renderGroups();
+      refreshBar();
+    }
+    return;
+  }
+  if (t.id === 'refreshLogs') { await loadLogs(1); return; }
+  if (t.matches('[data-log-id]')) {
+    await removeLogs('delete', {ids: [+t.dataset.logId]});
+    return;
+  }
+  if (t.id === 'clearLogs') {
+    const filter = $('#logLevel');
+    if (confirm(`清空${filter.selectedOptions[0].textContent}？日志删除后无法恢复。`))
+      await removeLogs('clear', {level: filter.value});
     return;
   }
 
-  if (t.id === 'restoreSel') {
-    const ids = [...document.querySelectorAll('.tr:checked')].map(c => +c.dataset.id);
-    if (!ids.length) return;
-    const r = await api('/api/trash/restore', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ids}),
-    });
-    if (r.error) { alert(r.error); return; }
-    watchDelete();
-    return;
-  }
   if (t.id === 'saveSet') { await saveSettings(); return; }
   if (t.id === 'resetSet') { draft = {...saved}; renderSettings(); return; }
   if (t.id === 'defaultSet') {
     for (const sp of schema) draft[sp.key] = sp.default;
     renderSettings();
     return;
-  }
-
-  if (t.id === 'emptyTrash') {
-    if (!confirm('清空回收站？里面的文件将被永久删除。')) return;
-    const r = await api('/api/trash/empty', {method: 'POST'});
-    if (r.error) { alert(r.error); return; }
-    watchDelete();
   }
 });
 
@@ -942,6 +1093,13 @@ document.addEventListener('change', e => {
     toggle(id, t.checked, size);
   } else if (t.matches('#tracks input[type=checkbox]')) {
     toggle(+t.dataset.id, t.checked, +t.dataset.size);
+  } else if (t.id === 'selectFailedPage') {
+    for (const cb of document.querySelectorAll('.failed-track')) cb.checked = t.checked;
+    updateFailedActions();
+  } else if (t.matches('.failed-track')) {
+    updateFailedActions();
+  } else if (t.id === 'logLevel') {
+    loadLogs(1);
   } else if (t.id === 'gsort') {
     localStorage.setItem('md_group_sort', t.value);
     gpage = 1;
@@ -1002,7 +1160,7 @@ let qt; $('#q').addEventListener('input', () => {
   await loadGroups();
   // 支持 #settings 这类锚点直达，方便分享链接和截图
   const tab = location.hash.replace('#', '');
-  if (['tracks', 'trash', 'settings'].includes(tab)) {
+  if (['tracks', 'failed', 'logs', 'settings'].includes(tab)) {
     document.querySelector(`nav button[data-tab="${tab}"]`).click();
   }
   const s = await api('/api/status');

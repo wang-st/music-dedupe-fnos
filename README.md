@@ -23,7 +23,7 @@ normalization. Ships a web UI to review similarity scores, preview tracks, and d
 - Three-layer detection: file hash → decoded-PCM hash → chroma acoustic fingerprint
 - Tiered matching pipeline keeps large libraries tractable: 20,000 tracks pair up in ~21s
   (149s worst case) instead of the 6.5 hours a full pairwise comparison would take
-- Deploys with Docker (340MB alpine image, amd64 + arm64), one volume for music, one for the index
+- Installs as a native fnOS app (FPK) on x86_64 and ARM64
 - Runtime dependencies: numpy and ffmpeg. No web framework, no frontend build step
 
 The UI and docs are in Chinese. Open an issue if you want them translated.
@@ -33,60 +33,13 @@ The UI and docs are in Chinese. Open an issue if you want them translated.
 ## 快速开始
 
 > [!CAUTION]
-> 这个服务能**删除你的音乐文件**。默认只应在**内网**使用。不要直接暴露到公网，除非设置了 `AUTH_TOKEN` 或放在带认证的反代后面。详见 [SECURITY.md](SECURITY.md)。
+> 飞牛管理员可以永久删除授权目录里的音乐文件。确认后，文件会直接从磁盘删除，无法通过应用恢复。详见 [安全说明](SECURITY.md)。
 
-### 飞牛原生应用（开发中）
+1. 在 fnOS 1.2.1011 或更新版本的应用中心安装 `python312`。
+2. x86_64 设备从 [v0.1.5 测试版](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 FPK，再在飞牛应用中心手动安装。ARM64 设备可使用 [v0.1.2 ARM64 测试包](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2)。
+3. 以飞牛管理员身份打开桌面上的「音乐去重」，点击「新建扫描」，选择并授权音乐文件夹。
 
-**飞牛原生应用**：已提供面向 fnOS 1.2.1011 的 x86_64 / ARM64 双架构源码、离线组件准备脚本和打包脚本，见 [fnos/README.md](fnos/README.md)。x86_64 / ARM64 测试包可从 [v0.1.2 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2) 下载。两种架构仍待飞牛实机验收，尚未发布应用市场。
-
-### Docker 部署
-
-新建一个 `docker-compose.yml`，内容如下（**把音乐目录换成你自己的**）：
-
-```yaml
-services:
-  music-dedupe:
-    image: jackwang009/music-dedupe:latest
-    container_name: music-dedupe
-    ports:
-      - "18080:8080"
-    volumes:
-      - /path/to/your/music:/music   # ← 改成你自己的音乐目录，必须可写
-      - ./data:/data                 # 索引、回收站、封面缓存
-    environment:
-      THRESHOLD: "0.22"
-      SCAN_JOBS: "8"
-      SCAN_ON_START: "0"
-      # 公网访问务必设 AUTH_TOKEN（openssl rand -hex 16）
-      # AUTH_TOKEN: "换成你自己的随机串"
-    # 文件权限不对就取消注释，改成你的 uid
-    # user: "1000:1000"
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    tmpfs:
-      - /tmp
-    restart: unless-stopped
-```
-
-然后：
-
-```bash
-docker compose up -d
-```
-
-打开 <http://localhost:18080>，点右上角「新建扫描」，选择要扫描的文件夹后开始。
-
-**部署到 NAS**：飞牛 fnOS 用仓库里的 `docker-compose.fnos.yml`（路径、权限、资源限制都预设好了），详见 [docs/fnos.md](docs/fnos.md)。群晖 / 威联通同理，把路径换成对应的共享文件夹即可。
-
-### 不用 Docker
-
-本机有 `ffmpeg` 和 Python 3.11+ 即可：
-
-```bash
-pip install numpy
-MUSIC_DIRS=~/Music DATA_DIR=./data PORT=18080 python -m app.server
-```
+x86_64 和 ARM64 测试包仍待飞牛实机验收。目录授权、应用数据和原生打包见 [飞牛原生应用说明](fnos/README.md)。
 
 ## 它怎么判断「是同一首」
 
@@ -150,13 +103,12 @@ MUSIC_DIRS=~/Music DATA_DIR=./data PORT=18080 python -m app.server
 
 ## 页面能干什么
 
-- **扫描前选择文件夹** —— 支持多目录，并记住上次选择。飞牛原生版从系统目录选择器选择并授权；Docker / 本机版可浏览部署方配置的 `MUSIC_DIRS` 及其子目录。扫描只处理本次所选范围，未改动且分析参数一致的文件继续使用缓存。旧版索引首次升级时需为所选范围重新分析一次。
+- **扫描前选择文件夹** —— 从飞牛目录选择器选择并授权，支持多目录，并记住上次选择。扫描只处理本次所选范围，未改动且分析参数一致的文件继续使用缓存。旧版索引首次升级时需为所选范围重新分析一次。
 - **重复分组** —— 每组按「无损 > 高码率 > 大文件」推荐一个保留项，其余标出相似率。可以试听（支持拖进度条）后再决定。**结果是边扫边出的**，不用等整轮跑完
 - **分组排序** —— 默认按最新发现排序，扫描中新发现的重复或新增成员的分组排在前面，方便边扫边处理；也可切换为「按可回收容量」。排序选择会保存在当前浏览器；重扫确认已有配对不会改变其发现时间。升级前的结果没有发现时间，排在新增结果后面。
 - **全部歌曲** —— 分页 + 搜索（文件名/标题/歌手/专辑）+ 排序
-- **回收站** —— 删除默认是移入 `/data/trash`，随时可恢复。恢复不需要重新扫描（指纹是软删除，留在库里的）。也可以选「永久删除」直接从磁盘删掉，不进回收站
 - **停止** —— 扫描和比对随时能中断，正在跑的 ffmpeg 会被直接杀掉，不用等这一轮跑完
-- **批量删除** —— 一次选几千首也不会把接口拖超时：提交后接口立刻返回，后台慢慢删，页面上显示进度。恢复和清空回收站同理
+- **批量永久删除** —— 确认后在后台删除文件，页面显示进度和结果。重复分组、全部歌曲和解析失败列表共用这一流程
 
 分组页和歌曲列表都分页，封面抽出来会缓存到 `data/covers/`（没有内嵌封面的也记下来，不会反复白跑 ffmpeg）。
 - **设置** —— 所有算法参数都能在这里调，见下节
@@ -200,72 +152,25 @@ python -m app.cli --data ./data settings                        # 看当前值
 python -m app.cli --data ./data settings --set max_offset=120 --set dur_tolerance=0.3
 ```
 
-### 只能由部署方决定的（环境变量）
+### 本地开发环境变量
 
-这些部署设置不在页面上修改。`MUSIC_DIRS` 决定 Docker / 本机版可访问的范围，扫描时可在此范围内选择子目录；飞牛原生版使用系统授予的目录权限。
+本地运行 `python -m app.server` 时，可用环境变量配置测试目录和监听地址。飞牛原生版使用系统授予的目录权限。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `MUSIC_DIRS` | `/music` | 允许选择的音乐根目录，多个用 `:` 分隔 |
-| `DATA_DIR` | `/data` | 索引库、回收站、封面缓存 |
+| `DATA_DIR` | `/data` | 索引库、封面缓存 |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | 监听地址 |
 | `AUTH_TOKEN` | 空 | 设了之后所有 API 都要带 token |
 | `SCAN_ON_START` | `0` | 启动时自动扫一次 |
 
 `THRESHOLD` / `SCAN_JOBS` / `ANALYZE_SECONDS` 也能用环境变量给初值，但只在库里还没存过设置时生效 —— 之后以页面上改的为准。
 
-**权限**：容器默认以 root 跑，删除挂载进来的文件没问题，但新建的回收站文件属主会是 root。想让属主跟你一致，在 compose 里加 `user: "1000:1000"`（换成 `id -u`/`id -g` 的输出）。
-
-**安全**：没有账号体系，删除接口是裸的。只在内网用；要暴露出去就设 `AUTH_TOKEN`，或者放在带认证的反向代理后面。
-
-设了 `AUTH_TOKEN` 之后，第一次用 `http://地址:18080/?token=你的串` 打开，令牌会存进浏览器的 localStorage 并从地址栏抹掉，之后直接访问即可。试听和封面走查询串传令牌（`<audio>` 标签没法带自定义请求头）。
+本地服务的访问控制见 [安全说明](SECURITY.md)。
 
 ## 升级和数据持久化
 
-**索引不在镜像里，也不在容器里** —— 它在你挂载的 `/data` 目录中。所以下面这些操作**都不会丢数据**：
-
-```bash
-docker compose pull && docker compose up -d --build   # 重建镜像 + 重建容器
-docker compose down && docker compose up -d           # 停掉再起
-docker rm -f music-dedupe && docker rmi 镜像ID          # 连容器带镜像一起删
-```
-
-升级完重新扫描也是增量的，实测「本轮分析 0 个文件」—— 不用重扫几万首。
-
-`docker compose down -v` 里的 `-v` 只删 Docker 管理的具名卷；本项目用的是 bind mount（宿主机目录），**删不掉**。实测验证过。
-
-### 什么情况下才会丢
-
-| 操作 | 后果 |
-|---|---|
-| 删掉宿主机上的 `data/` 目录 | 索引和回收站都没了，要重扫 |
-| 改 `DATA_DIR` 或改挂载路径 | 相当于换了个新库 |
-| **忘记挂载 `/data`** | 索引写进容器内部，容器一重建就没了 |
-| 在页面上「清空回收站」 | 回收站里的文件真正删除，不可恢复 |
-| 在页面上点「永久删除」 | 直接从磁盘删掉，不进回收站，不可恢复 |
-
-最后一种最隐蔽，所以容器**启动时会明确警告**：
-
-```
-====================================================================
-  警告：/data 没有挂载到宿主机。
-  索引和回收站会随容器一起消失 —— 重建容器时前功尽弃。
-  请加上挂载，例如：  -v ./data:/data
-====================================================================
-```
-
-> Dockerfile 里刻意**没有**写 `VOLUME`。有 `VOLUME` 的话 Docker 会在你忘记挂载时偷偷建一个匿名卷，
-> 容器重建就换成新卷，索引静默消失还留一地孤儿卷 —— 宁可明确报警，也不要这种"贴心"兜底。
-
-### 备份
-
-值钱的只有一个文件：
-
-```bash
-cp data/index.db data/index.db.bak      # 停掉容器再拷，或者用 sqlite3 .backup
-```
-
-丢了也不是灾难，重扫一遍就有了 —— 只是几万首要跑一两个小时。回收站里还没确认删除的文件在 `data/trash/`，那个丢了才真没了。`data/covers/` 只是封面缓存，删了会自动重建。
+飞牛升级时沿用 `musicdedupe` 共享目录中的配置和数据。备份时先停止应用，保留共享目录的配置、`data/index.db` 和已有的 `data/trash/`。旧版已移入 `data/trash/` 的音乐可在该目录手动取回。`data/covers/` 可以自动重建。详见 [原生应用的数据目录](fnos/README.md#目录和数据)。
 
 ## 命令行
 
@@ -294,7 +199,7 @@ python -m app.cli --data ./data settings            # 查看/修改参数
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest          # 98 个测试，会真的用 ffmpeg 合成音频跑完整流程
+pytest          # 使用 ffmpeg 合成音频跑完整流程
 ruff check .
 ```
 
@@ -311,14 +216,8 @@ app/
 ├── server.py        HTTP API + 音频流
 ├── cli.py           命令行入口
 └── static/index.html  单文件前端，无构建步骤
-docs/
-└── fnos.md          飞牛 fnOS 部署指南
-docker-compose.yml       本机 / 通用
-docker-compose.fnos.yml  飞牛专用（路径、权限、资源限制都预设好了）
-build-amd64.sh           ARM 机器上交叉构建 x86 镜像并导出 tar
-tests/            98 个测试，含真实音频的端到端用例
-legacy/
-└── music-dedupe.mjs  最早的 Node 版 CLI，功能同第 1-3 层，留作参考
+fnos/                飞牛原生应用入口、离线运行组件和 FPK 打包脚本
+tests/               真实音频、API 和飞牛网关测试
 ```
 
 Python 侧只依赖 numpy，前端无需构建；飞牛目录选择使用随包提供的官方 Web SDK。
@@ -327,5 +226,4 @@ Python 侧只依赖 numpy，前端无需构建；飞牛目录选择使用随包�
 
 [MIT](LICENSE)。
 
-Docker 镜像里打包了 Alpine 的 ffmpeg 二进制（LGPL/GPL），分发镜像时需一并遵守其许可，
-详见 [NOTICE](NOTICE)。只用源码自己装 ffmpeg 的话不受此影响。
+原生应用包所附 FFmpeg、NumPy 及飞牛 Web SDK 的条款见 [NOTICE](NOTICE)。

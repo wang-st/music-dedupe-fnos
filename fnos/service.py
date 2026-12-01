@@ -40,18 +40,30 @@ def main():
     }
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
         return 1
+    action = sys.argv[1]
     try:
         paths = Paths()
         paths.var.mkdir(parents=True, exist_ok=True)
         paths.shared.mkdir(parents=True, exist_ok=True)
-        return actions[sys.argv[1]](paths) or 0
-    except (KeyError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-        message = f"音乐去重：{exc}"
-        print(message, file=sys.stderr, flush=True)
-        if logfile := os.environ.get("TRIM_TEMP_LOGFILE"):
-            with Path(logfile).open("a") as fh:
-                fh.write(message + "\n")
+        return actions[action](paths) or 0
+    except Exception as exc:
+        log_lifecycle_error(action, exc)
         return 1
+
+
+def log_lifecycle_error(action, exc):
+    message = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} 音乐去重 [{action}] "
+               f"{type(exc).__name__}: {exc}")
+    print(message, file=sys.stderr, flush=True)
+    paths = set()
+    if temporary := os.environ.get("TRIM_TEMP_LOGFILE"):
+        paths.add(Path(temporary))
+    # serve 的 stderr 已经由 start 重定向到 service.log。
+    if action != "serve" and (var := os.environ.get("TRIM_PKGVAR")):
+        paths.add(Path(var) / "service.log")
+    for path in paths:
+        with contextlib.suppress(OSError), path.open("a", encoding="utf-8") as fh:
+            fh.write(message + "\n")
 
 
 def configure(paths):
@@ -74,16 +86,27 @@ def install(paths):
         raise RuntimeError("原生包需要飞牛 Python 3.12，与包内 NumPy 轮子对应。")
     python = paths.venv / "bin/python"
     if not python.exists():
-        subprocess.run([sys.executable, "-m", "venv", str(paths.venv)], check=True)
-    subprocess.run([
+        run_install_step("创建 Python 虚拟环境", [sys.executable, "-m", "venv", str(paths.venv)])
+    run_install_step("安装离线依赖", [
         str(python), "-m", "pip", "install", "--no-index", "--disable-pip-version-check",
         "--find-links", str(paths.runtime / "wheels"),
         "-r", str(paths.runtime / "requirements.txt"),
-    ], check=True)
-    subprocess.run([str(python), "-c", "import numpy"], check=True)
+    ])
+    run_install_step("导入 NumPy", [str(python), "-c", "import numpy"])
     for name in ("ffmpeg", "ffprobe"):
-        subprocess.run([str(paths.runtime / "bin" / name), "-version"],
-                       check=True, stdout=subprocess.DEVNULL)
+        run_install_step(f"检查 {name}", [str(paths.runtime / "bin" / name), "-version"])
+
+
+def run_install_step(step, command):
+    try:
+        subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, encoding="utf-8", errors="replace")
+    except subprocess.CalledProcessError as exc:
+        output = exc.stdout[-4096:].strip()
+        message = f"{step}失败（退出码 {exc.returncode}）"
+        raise RuntimeError(f"{message}\n{output}" if output else message) from exc
+    except OSError as exc:
+        raise RuntimeError(f"{step}失败：{exc}") from exc
 
 
 def running_pid(paths):
@@ -112,9 +135,9 @@ def start(paths):
         )
     paths.pid.write_text(str(process.pid) + "\n")
     for _ in range(100):
-        if process.poll() is not None:
+        if (code := process.poll()) is not None:
             paths.pid.unlink(missing_ok=True)
-            raise RuntimeError(f"启动失败，请查看 {paths.log}")
+            raise RuntimeError(f"服务进程在启动时退出（退出码 {code}），请查看 {paths.log}")
         if paths.socket.is_socket():
             return
         time.sleep(0.1)
@@ -202,7 +225,8 @@ def shared_folders():
 def semantic_paths(paths):
     try:
         data = fnos_query("trim.file.convertPath", {"path": paths, "language": "zh-CN"})
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
+        print(f"飞牛目录路径转换失败：{exc}", file=sys.stderr, flush=True)
         return {}
     return {item["path"]: item["semanticPath"] for item in data.get("result", [])}
 

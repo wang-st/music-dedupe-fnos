@@ -20,7 +20,7 @@ from .store import Store
 
 
 def walk(roots: list[str], exts: set[str], follow: bool = False,
-         should_stop=None):
+         should_stop=None, onerror=None):
     """递归找音频文件，跳过隐藏目录，防软链接成环。"""
     seen_dirs: set[str] = set()
     for root in roots:
@@ -29,7 +29,7 @@ def walk(roots: list[str], exts: set[str], follow: bool = False,
         if os.path.isfile(root):
             yield root
             continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=follow, onerror=onerror):
             # 几十万个文件的目录树光走一遍就要一会儿，这里也得能中断
             if should_stop is not None and should_stop():
                 return
@@ -98,21 +98,15 @@ class Scanner:
 
         def run():
             try:
+                self.store.log("开始重新配对")
                 cfg = settings_mod.load(self.store)
                 result = self._match(cfg, self.store.next_round())
                 if result.get("cancelled"):
-                    self._set(running=False, phase="cancelled", stopping=False,
-                              finished_at=time.time(), last_result=result,
-                              message=f"已停止：本轮已找到 {result['matched']} 对相似")
+                    self._finish("cancelled", f"已停止配对：{self._match_summary(result)}", result)
                     return
-                self._set(running=False, phase="done", finished_at=time.time(),
-                          last_result=result, stopping=False,
-                          message=f"重新配对完成：{result['matched']} 对相似，"
-                                  f"耗时 {result['seconds']:.0f} 秒")
+                self._finish("done", f"重新配对完成：{self._match_summary(result)}", result)
             except Exception as exc:
-                self._set(running=False, phase="error", finished_at=time.time(),
-                          stopping=False,
-                          error=f"{type(exc).__name__}: {exc}", message="配对失败")
+                self._finish("error", "配对失败", error=exc)
 
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
@@ -128,6 +122,8 @@ class Scanner:
     # ------------------------------------------------------------ 主流程
 
     def _run(self, full: bool):
+        started = time.monotonic()
+        stage = "扫描"
         try:
             cfg = settings_mod.load(self.store)
             jobs = int(cfg["jobs"]) or min(8, max(2, (os.cpu_count() or 4)))
@@ -136,23 +132,28 @@ class Scanner:
             sig = settings_mod.analyze_signature(cfg)
             if self.store.get_meta("analyze_signature") != sig:
                 full = True
+            mode = "全量扫描" if full else "增量扫描"
+            self.store.log(f"开始{mode}：{'、'.join(self.roots)}")
 
             round_id = self.store.next_round()
 
+            stage = "扫描目录"
             files = sorted(set(walk(self.roots, engine.AUDIO_EXTS,
-                                    should_stop=self.cancel.is_set)))
+                                    should_stop=self.cancel.is_set,
+                                    onerror=self._directory_error)))
             if self.cancel.is_set():
-                return self._cancelled()
+                return self._finish("cancelled", "已停止扫描")
             self._set(total=len(files), message=f"找到 {len(files)} 个音频文件")
 
-            missing = self.store.mark_present(set(files))
+            self.store.mark_present(files)
 
             known = self.store.known(sig)
             todo = []
             for path in files:
                 try:
                     st = os.stat(path)
-                except OSError:
+                except OSError as exc:
+                    self.store.log(f"无法读取文件信息：{exc.strerror}", level="error", path=path)
                     continue
                 prev = known.get(path)
                 # 大小和修改时间都没变就跳过，重扫一个大库基本是秒回
@@ -161,34 +162,46 @@ class Scanner:
                 todo.append((path, st))
 
             self._set(phase="analyzing", done=0, total=len(todo),
-                      message=f"{len(files)} 个文件，其中 {len(todo)} 个需要分析"
-                              + (f"，{missing} 个已不在磁盘上" if missing else ""))
+                      message=f"本轮找到 {len(files)} 个音频文件，其中 {len(todo)} 个需要分析")
+            self.store.log(f"目录扫描完成：发现 {len(files)} 个音频文件，{len(todo)} 个需要分析")
 
+            stage = "分析音频"
             done = 0
+            decoded = 0
             last_flush = time.time()
             if todo:
                 def work(item):
                     path, st = item
                     if self.cancel.is_set():
                         return None
+                    diagnostics = []
                     try:
                         data = engine.analyze(path, int(cfg["analyze_seconds"]),
                                               float(cfg["min_duration"]),
-                                              cancel=self.cancel)
+                                              cancel=self.cancel, on_error=diagnostics.append)
                     except engine.Cancelled:
-                        # 中途被杀的 ffmpeg 不算失败，什么都别写
-                        return None
+                        # 取消的文件不写索引，仍可保留取消前已收到的诊断。
+                        data = None
                     except Exception as exc:
                         data = {"error": f"{type(exc).__name__}: {exc}"}
+                    error = data.get("error") if data is not None else None
+                    if error:
+                        self.store.log("\n".join([f"分析文件失败：{error}", *diagnostics]),
+                                       level="error", path=path)
+                    elif diagnostics:
+                        self.store.log("\n".join(diagnostics), level="warning", path=path)
+                    if data is None:
+                        return None
                     self.store.upsert(path, st, data, analyze_signature=sig)
-                    return path
+                    return data.get("decoded", False)
 
                 with ThreadPoolExecutor(max_workers=jobs) as pool:
-                    for finished in pool.map(work, todo):
+                    for decoded_file in pool.map(work, todo):
                         # 取消后剩下的任务会立刻返回 None，别让它们把进度冲到 100%
-                        if finished is None:
+                        if decoded_file is None:
                             continue
                         done += 1
+                        decoded += int(decoded_file)
                         if done % 5 == 0 or done == len(todo):
                             self._set(done=done)
                         # 完全相同的文件靠哈希就能认出来，不必等指纹比对。
@@ -200,38 +213,62 @@ class Scanner:
                                 [engine.Candidate(a, b, 0.0)
                                  for a, b in self._exact_pairs()], round_id)
 
+            decoded_total = int(self.store.get_meta("decoded_total", "0")) + decoded
+            if decoded:
+                self.store.set_meta("decoded_total", str(decoded_total))
+
             if self.cancel.is_set():
                 self._set(done=done)          # 补上最后没来得及刷的那几个
-                return self._cancelled(f"已停止，本轮分析了 {done} 个文件")
+                return self._finish("cancelled", f"已停止扫描，本轮分析了 {done} 个文件")
 
+            self.store.mark_missing_failed_tracks()
+            stage = "指纹比对"
+            self.store.log("开始指纹比对")
             result = self._match(cfg, round_id)
-            result["analyzed"] = len(todo)      # 这轮实际重新解码了几个文件
+            result["analyzed"] = len(todo)
+            result["decoded_total"] = decoded_total
             result["full"] = full
             if result.get("cancelled"):
                 # 指纹参数没跑完整轮，签名不能落库，否则下次会以为已经全量分析过
-                return self._cancelled(
-                    f"已停止：本轮分析 {len(todo)} 个文件，"
+                self.store.log(f"已停止指纹比对：{self._match_summary(result)}")
+                return self._finish(
+                    "cancelled", f"已停止扫描：本轮分析 {len(todo)} 个文件，"
                     f"已找到 {result['matched']} 对相似", result)
+            self.store.log(f"指纹比对完成：{self._match_summary(result)}")
+            stage = "保存扫描结果"
             self.store.set_meta("analyze_signature", sig)
             self.store.set_meta("last_scan", str(time.time()))
-            total = self.store.stats()["tracks"]
+            stats = self.store.stats()
+            total = stats["tracks"]
             skipped = total - result["tracks"]
-            self._set(running=False, phase="done", finished_at=time.time(),
-                      last_result=result,
-                      message=f"完成：{total} 首"
-                              + (f"（{skipped} 首无指纹，不参与查重）" if skipped else "")
-                              + f"，本轮分析 {len(todo)} 个文件，"
-                                f"{result['matched']} 对相似，"
-                                f"耗时 {result['seconds']:.0f} 秒")
+            self._finish("done", f"扫描完成：{total} 首"
+                         + (f"（{skipped} 首无指纹）" if skipped else "")
+                         + f"，本轮分析 {len(todo)} 个文件，"
+                           f"当前 {stats['failed']} 首解析失败，{result['matched']} 对相似，"
+                           f"耗时 {time.monotonic() - started:.0f} 秒", result)
         except Exception as exc:
-            self._set(running=False, phase="error", error=f"{type(exc).__name__}: {exc}",
-                      message="扫描失败", finished_at=time.time(), stopping=False)
+            self._finish("error", f"{stage}失败", error=exc)
 
-    def _cancelled(self, message: str = "已停止", result=None):
-        self._set(running=False, phase="cancelled", stopping=False,
-                  message=message, finished_at=time.time(), last_result=result)
+    def _directory_error(self, exc: OSError):
+        self.store.log(f"无法读取目录：{exc.strerror}", level="error", path=exc.filename)
+
+    def _finish(self, phase: str, message: str, result=None, *, error: Exception | None = None):
+        detail = f"{type(error).__name__}: {error}" if error is not None else None
+        if detail:
+            self.store.log(f"{message}：{detail}", level="error")
+        else:
+            self.store.log(message)
+        outcome = {"error": detail} if detail else {"last_result": result}
+        self._set(running=False, phase=phase, stopping=False,
+                  message=message, finished_at=time.time(), **outcome)
 
     # ------------------------------------------------------------ 配对
+
+    @staticmethod
+    def _match_summary(result: dict) -> str:
+        return (f"{result['tracks']} 首有指纹，预筛 {result['screened']} 对，"
+                f"复核 {result['verified']} 对，找到 {result['matched']} 对相似，"
+                f"耗时 {result['seconds']:.1f} 秒")
 
     def _match(self, cfg: dict, round_id: int) -> dict:
         self._set(phase="matching", done=0, total=0, message="正在比对指纹…")
@@ -280,6 +317,7 @@ class Scanner:
             progress=progress,
             on_pairs=on_pairs,
             should_stop=self.cancel.is_set,
+            workers=cfg["match_jobs"] or min(2, os.cpu_count() or 1),
         )
 
         # 本轮没再确认的配对说明已经不成立（文件删了、参数变严了），清掉。

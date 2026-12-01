@@ -11,12 +11,13 @@ import numpy as np
 from app import engine
 from app import settings as settings_mod
 from app.scanner import Scanner, build_groups, walk
+from app.store import Store
 from tests.conftest import needs_ffmpeg
 from tests.test_store_settings import fake_stat, sample
 
 
-def run_scan(scanner, full=False, timeout=180):
-    assert scanner.start(full=full), "扫描没能启动"
+def run_scan(scanner, full=False, timeout=180, *, roots=None):
+    assert scanner.start(full=full, roots=roots), "扫描没能启动"
     deadline = time.time() + timeout
     while scanner.snapshot()["running"]:
         assert time.time() < deadline, "扫描超时"
@@ -59,8 +60,9 @@ def test_walk_missing_dir_is_quiet(tmp_path):
 # ---------------------------------------------------------------- 端到端
 
 def test_groups_sort_by_latest_discovery_and_new_members(store):
-    ids = [store.upsert(f"/music/{i}.mp3", fake_stat(size=size), sample())
-           for i, size in enumerate([5000, 5000, 1000, 1000, 5000])]
+    paths = [f"/music/{i}.mp3" for i in range(5)]
+    ids = [store.upsert(path, fake_stat(size=size), sample())
+           for path, size in zip(paths, [5000, 5000, 1000, 1000, 5000], strict=True)]
     round_id = store.next_round()
     store.add_pairs([engine.Candidate(ids[0], ids[1], 0.1)], round_id)
     store.conn().execute("UPDATE pairs SET discovered_at = 100")
@@ -78,7 +80,7 @@ def test_groups_sort_by_latest_discovery_and_new_members(store):
     assert build_groups(store, 0.22, "newest")[0]["id"] == ids[2]
     assert build_groups(store, 0.35, "newest")[0]["id"] == ids[0]
 
-    store.set_present(ids[4], False)
+    store.mark_present(paths[:4])
     assert build_groups(store, 0.35, "newest")[0]["id"] == ids[2]
 
 
@@ -133,10 +135,38 @@ def test_threshold_is_query_time_only(library, store):
 @needs_ffmpeg
 def test_incremental_scan_skips_unchanged(library, store):
     scanner = Scanner(store, [str(library)])
-    run_scan(scanner)
+    assert run_scan(scanner)["last_result"]["decoded_total"] == 4
 
+    scanner = Scanner(Store(store.db_path), [str(library)])
     second = run_scan(scanner)
     assert second["last_result"]["analyzed"] == 0, "第二次扫描不该重新分析任何文件"
+    assert second["last_result"]["decoded_total"] == 4
+
+
+@needs_ffmpeg
+def test_scan_progress_only_describes_selected_folders(library, store, monkeypatch):
+    scanner = Scanner(store, [str(library)])
+    run_scan(scanner)
+
+    messages = []
+    apply_update = scanner._set
+
+    def record_update(**update):
+        if update.get("phase") == "analyzing":
+            messages.append(update["message"])
+        apply_update(**update)
+
+    monkeypatch.setattr(scanner, "_set", record_update)
+    scoped = run_scan(scanner, roots=[str(library / "专辑")])
+    assert messages == ["本轮找到 2 个音频文件，其中 0 个需要分析"]
+    assert scoped["last_result"]["tracks"] == 2
+    assert (library / "下载" / "nocturne.flac").is_file()
+    assert any(row["message"] == "目录扫描完成：发现 2 个音频文件，0 个需要分析"
+               for row in store.list_logs("operation", 1, 5)["items"])
+
+    expanded = run_scan(scanner, roots=[str(library)])
+    assert expanded["last_result"]["tracks"] == 4
+    assert expanded["last_result"]["analyzed"] == 0
 
 
 @needs_ffmpeg
@@ -150,6 +180,7 @@ def test_changing_analyze_param_forces_full_rescan(library, store):
     after = run_scan(scanner)                        # 注意：没传 full=True
     assert after["last_result"]["analyzed"] == 4, "指纹参数变了却没有全量重扫"
     assert after["last_result"]["full"] is True
+    assert after["last_result"]["decoded_total"] == 8
 
 
 @needs_ffmpeg
@@ -173,7 +204,12 @@ def test_rematch_without_reanalyzing(library, store):
         assert time.time() < deadline
         time.sleep(0.05)
     assert scanner.snapshot()["error"] is None
+    assert "decoded_total" not in scanner.snapshot()["last_result"]
+    assert store.get_meta("decoded_total") == "4"
     assert len(store.pairs_below(1.0)) == before
+    logs = [row["message"] for row in store.list_logs("operation", 1, 50)["items"]]
+    assert logs[1] == "开始重新配对"
+    assert logs[0].startswith("重新配对完成：") and "复核" in logs[0]
 
 
 @needs_ffmpeg
@@ -196,15 +232,29 @@ def test_deleted_file_drops_out_of_groups(library, store, tmp_path):
 @needs_ffmpeg
 def test_corrupt_file_does_not_break_scan(library, store, tmp_path):
     import shutil
+    import wave
+
     work = tmp_path / "music"
     shutil.copytree(library, work)
     (work / "坏文件.mp3").write_bytes(b"\x00\xff" * 5000)
+    with wave.open(str(work / "静音.wav"), "wb") as fh:
+        fh.setparams((1, 2, engine.SR, 0, "NONE", "not compressed"))
+        fh.writeframes(b"\0" * engine.SR * 2)
 
     scanner = Scanner(store, [str(work)])
-    run_scan(scanner)
+    result = run_scan(scanner)["last_result"]
+    assert result["decoded_total"] == 5
     # 坏文件被记下来但不影响其它文件
-    assert store.stats()["failed"] >= 1
+    failed, = store.list_tracks(failed_only=True)["items"]
+    assert failed["path"] == str(work / "坏文件.mp3")
+    silent, = store.list_tracks(q="静音")["items"]
+    assert silent["error"] is None and silent["pcm_md5"] is None
     assert len(build_groups(store, 0.22)[0]["items"]) == 3
+    logs = [row["message"] for row in store.list_logs("operation", 1, 50)["items"]]
+    assert logs[0].startswith("扫描完成：")
+    assert logs[1].startswith("指纹比对完成：") and "复核" in logs[1]
+    assert logs[2] == "开始指纹比对"
+    assert logs[3] == "目录扫描完成：发现 6 个音频文件，6 个需要分析"
 
 
 def test_empty_library_scans_cleanly(tmp_path, store):
@@ -212,6 +262,37 @@ def test_empty_library_scans_cleanly(tmp_path, store):
     run_scan(scanner)
     assert build_groups(store, 0.22) == []
     assert store.stats()["tracks"] == 0
+
+
+def test_scan_marks_failed_track_missing_if_removed_after_listing(tmp_path, store, monkeypatch):
+    from app import scanner as scanner_mod
+
+    bad = tmp_path / "removed.mp3"
+    bad.write_text("not audio")
+    tid = store.upsert(str(bad), bad.stat(), {"error": "无法解析"})
+
+    def walk_then_remove(*args, **kwargs):
+        yield from walk(*args, **kwargs)
+        bad.unlink()
+
+    monkeypatch.setattr(scanner_mod, "walk", walk_then_remove)
+    run_scan(Scanner(store, [str(tmp_path)]))
+    assert store.stats()["failed"] == 0
+    assert store.get(tid)["present"] == 0
+    assert store.list_logs("error", 1, 50)["items"][0]["path"] == str(bad)
+
+
+def test_scan_records_comparison_failure_at_the_correct_stage(tmp_path, store):
+    store.conn().execute("DROP TABLE pairs")
+    scanner = Scanner(store, [str(tmp_path)])
+    assert scanner.start()
+    scanner.thread.join(timeout=5)
+
+    assert scanner.snapshot()["phase"] == "error"
+    assert scanner.snapshot()["message"] == "指纹比对失败"
+    log, = store.list_logs("error", 1, 50)["items"]
+    assert log["message"].startswith("指纹比对失败：OperationalError:")
+    assert "no such table: pairs" in log["message"]
 
 
 # ---------------------------------------------------------------- 停止
@@ -222,7 +303,7 @@ def test_stop_actually_stops(tmp_path, store, monkeypatch):
 
     entered = threading.Event()
 
-    def slow_walk(roots, exts, follow=False, should_stop=None):
+    def slow_walk(roots, exts, follow=False, should_stop=None, onerror=None):
         entered.set()
         for _ in range(1000):                     # 装成一个很大的目录树
             if should_stop is not None and should_stop():

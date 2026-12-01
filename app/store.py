@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import sqlite3
 import threading
@@ -54,15 +55,12 @@ CREATE TABLE IF NOT EXISTS pairs (
 );
 CREATE INDEX IF NOT EXISTS idx_pairs_ber ON pairs(ber);
 
-CREATE TABLE IF NOT EXISTS trash (
-    id         INTEGER PRIMARY KEY,
-    track_id   INTEGER,
-    orig_path  TEXT NOT NULL,
-    trash_path TEXT NOT NULL,
-    size       INTEGER NOT NULL DEFAULT 0,
-    title      TEXT NOT NULL DEFAULT '',
-    artist     TEXT NOT NULL DEFAULT '',
-    deleted_at REAL NOT NULL
+CREATE TABLE IF NOT EXISTS activity_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    level      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    path       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -99,18 +97,26 @@ class Store:
 
     @staticmethod
     def _migrate(c: sqlite3.Connection):
-        """给早期版本的库补列，省得升级时要删库重扫。"""
+        """将早期数据库升级到当前结构。"""
         cols = {r["name"] for r in c.execute("PRAGMA table_info(tracks)")}
         if "analyze_signature" not in cols:
             c.execute("ALTER TABLE tracks ADD COLUMN analyze_signature TEXT NOT NULL DEFAULT ''")
-        cols = {r["name"] for r in c.execute("PRAGMA table_info(trash)")}
-        if "track_id" not in cols:
-            c.execute("ALTER TABLE trash ADD COLUMN track_id INTEGER")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(pairs)")}
         if "round" not in cols:
             c.execute("ALTER TABLE pairs ADD COLUMN round INTEGER NOT NULL DEFAULT 0")
         if "discovered_at" not in cols:
             c.execute("ALTER TABLE pairs ADD COLUMN discovered_at REAL NOT NULL DEFAULT 0")
+        if not c.execute("SELECT 1 FROM meta WHERE key='log_warnings_migrated'").fetchone():
+            c.execute("""
+                UPDATE activity_log SET level='warning'
+                WHERE level='error' AND (
+                    substr(message, 1, instr(message || char(10), char(10)) - 1)
+                        IN ('ffmpeg 退出码 0', 'ffprobe 退出码 0')
+                    OR message LIKE '提取封面：ffmpeg %'
+                    OR message LIKE '提取封面失败：%'
+                )
+            """)
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('log_warnings_migrated', '1')")
 
     def conn(self) -> sqlite3.Connection:
         """每个线程一条连接 —— sqlite3 的连接不能跨线程用。"""
@@ -183,19 +189,33 @@ class Store:
                    RETURNING id""", row)
             return cur.fetchone()[0]
 
-    def mark_present(self, paths: set[str]) -> int:
-        """标记哪些文件还在磁盘上。删掉的记录留着但 present=0。"""
+    def mark_present(self, paths: list[str]) -> None:
+        """只将本轮扫描发现的文件标为在场，保留范围外的指纹缓存。"""
         with self.write() as c:
             c.execute("UPDATE tracks SET present=0")
-            if paths:
-                c.executemany("UPDATE tracks SET present=1 WHERE path=?",
-                              [(p,) for p in paths])
-        return self.conn().execute(
-            "SELECT COUNT(*) FROM tracks WHERE present=0").fetchone()[0]
+            c.executemany("UPDATE tracks SET present=1 WHERE path=?", ((p,) for p in paths))
 
     def touch_present(self, path: str):
         with self._write_lock:
             self.conn().execute("UPDATE tracks SET present=1 WHERE path=?", (path,))
+
+    def mark_missing_failed_tracks(self):
+        rows = self.conn().execute(
+            "SELECT id, path FROM tracks WHERE present=1 AND error IS NOT NULL").fetchall()
+        missing = []
+        for row in rows:
+            try:
+                os.stat(row["path"])
+            except (FileNotFoundError, NotADirectoryError):
+                missing.append((row["id"], row["path"]))
+            except OSError:
+                # 无法访问的文件仍需显示，权限错误不能当成文件消失。
+                continue
+        if missing:
+            with self.write() as c:
+                c.executemany(
+                    "UPDATE tracks SET present=0 WHERE id=? AND path=? AND error IS NOT NULL",
+                    missing)
 
     def load_fp(self, track_id: int) -> np.ndarray | None:
         row = self.conn().execute("SELECT fp FROM tracks WHERE id=?", (track_id,)).fetchone()
@@ -243,7 +263,7 @@ class Store:
         return row["path"] if row else None
 
     def list_tracks(self, q: str = "", sort: str = "path",
-                    page: int = 1, size: int = 100) -> dict:
+                    page: int = 1, size: int = 100, *, failed_only: bool = False) -> dict:
         order = {
             "path": "path ASC", "size": "size DESC", "duration": "duration DESC",
             "bitrate": "bitrate DESC", "title": "title ASC, path ASC",
@@ -251,6 +271,9 @@ class Store:
         }.get(sort, "path ASC")
 
         where, args = ["present=1"], []
+        if failed_only:
+            self.mark_missing_failed_tracks()
+            where.append("error IS NOT NULL")
         if q:
             where.append("(path LIKE ? OR title LIKE ? OR artist LIKE ? OR album LIKE ?)")
             args += [f"%{q}%"] * 4
@@ -272,9 +295,8 @@ class Store:
             "COALESCE(SUM(duration),0) secs FROM tracks WHERE present=1").fetchone()
         bad = c.execute(
             "SELECT COUNT(*) FROM tracks WHERE present=1 AND error IS NOT NULL").fetchone()[0]
-        trashed = c.execute("SELECT COUNT(*) FROM trash").fetchone()[0]
         return {"tracks": row["n"], "bytes": row["bytes"], "seconds": row["secs"],
-                "failed": bad, "trashed": trashed}
+                "failed": bad}
 
     def delete_rows(self, ids: list[int]):
         if not ids:
@@ -328,47 +350,39 @@ class Store:
             "SELECT a, b, ber, discovered_at FROM pairs WHERE ber <= ? ORDER BY ber",
             (ber,)).fetchall()
 
-    # ------------------------------------------------------------ trash
+    # ------------------------------------------------------------ 日志
 
-    def add_trash(self, track_id: int, orig: str, dest: str,
-                  size: int, title: str, artist: str):
-        with self._write_lock:
-            self.conn().execute(
-                "INSERT INTO trash (track_id, orig_path, trash_path, size, title, "
-                "artist, deleted_at) VALUES (?,?,?,?,?,?,?)",
-                (track_id, orig, dest, size, title, artist, time.time()))
-
-    def set_present(self, track_id: int, present: bool, path: str | None = None):
-        """软删除/恢复。保留指纹，恢复后不必重新分析。"""
-        with self._write_lock:
-            if path:
+    def log(self, message: str, *, level: str = "operation", path: str | None = None):
+        try:
+            with self._write_lock:
                 self.conn().execute(
-                    "UPDATE tracks SET present=?, path=? WHERE id=?",
-                    (1 if present else 0, path, track_id))
-            else:
-                self.conn().execute("UPDATE tracks SET present=? WHERE id=?",
-                                    (1 if present else 0, track_id))
+                    "INSERT INTO activity_log (created_at, level, message, path) VALUES (?,?,?,?)",
+                    (time.time(), level, message, path))
+        except sqlite3.Error:
+            # 日志写入失败不能让已完成的文件操作被报告为失败。
+            logging.getLogger(__name__).exception("日志写入失败 [%s] %s %s", level, path or "", message)
 
-    def list_trash(self) -> list[dict]:
-        return [dict(r) for r in self.conn().execute(
-            "SELECT * FROM trash ORDER BY deleted_at DESC").fetchall()]
+    def list_logs(self, level: str, page: int, size: int) -> dict:
+        clause, args = (" WHERE level=?", (level,)) if level else ("", ())
+        c = self.conn()
+        total = c.execute("SELECT COUNT(*) FROM activity_log" + clause, args).fetchone()[0]
+        rows = c.execute(
+            "SELECT * FROM activity_log" + clause + " ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*args, size, (page - 1) * size))
+        return {"items": [dict(row) for row in rows], "total": total, "page": page, "size": size}
 
-    def get_trash(self, trash_id: int) -> dict | None:
-        row = self.conn().execute(
-            "SELECT * FROM trash WHERE id=?", (trash_id,)).fetchone()
-        return dict(row) if row else None
-
-    def pop_trash(self, ids: list[int]) -> list[dict]:
-        if not ids:
-            return []
-        rows = []
+    def delete_logs(self, ids: list[int]):
         with self.write() as c:
             for part in chunks(ids):
                 qs = ",".join("?" * len(part))
-                rows += [dict(r) for r in c.execute(
-                    f"SELECT * FROM trash WHERE id IN ({qs})", part).fetchall()]
-                c.execute(f"DELETE FROM trash WHERE id IN ({qs})", part)
-        return rows
+                c.execute(f"DELETE FROM activity_log WHERE id IN ({qs})", part)
+
+    def clear_logs(self, level: str):
+        with self._write_lock:
+            if level:
+                self.conn().execute("DELETE FROM activity_log WHERE level=?", (level,))
+            else:
+                self.conn().execute("DELETE FROM activity_log")
 
     # ------------------------------------------------------------ meta
 

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/fnos-native-app]
   pull_request:
   workflow_dispatch:
 
@@ -35,69 +35,6 @@ jobs:
       - name: 测试
         run: pytest -v
 
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      # NAS 基本都是 x86，但也有 ARM 的（树莓派、部分绿联），两个都构建
-      - name: 构建 amd64 + arm64
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  smoke:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 构建镜像
-        run: docker build -t music-dedupe:ci .
-
-      - name: 造几个测试音频
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-          mkdir -p /tmp/music/A /tmp/music/B /tmp/data
-          ffmpeg -v error -f lavfi -i "sine=f=220:d=20" -f lavfi -i "sine=f=330:d=20" \
-            -filter_complex "[0][1]amix=inputs=2:duration=first,tremolo=f=3" \
-            -b:a 320k /tmp/music/A/song.mp3
-          ffmpeg -v error -i /tmp/music/A/song.mp3 -c:a flac /tmp/music/B/copy.flac
-          ffmpeg -v error -f lavfi -i "sine=f=440:d=20" -b:a 320k /tmp/music/A/other.mp3
-
-      - name: 起容器并跑一遍完整流程
-        run: |
-          docker run -d --name md -p 8080:8080 \
-            -v /tmp/music:/music -v /tmp/data:/data -e QUIET=1 music-dedupe:ci
-          for i in $(seq 1 30); do
-            curl -sf localhost:8080/api/config >/dev/null && break
-            sleep 1
-          done
-          curl -sf -X POST localhost:8080/api/scan -H 'Content-Type: application/json' -d '{}'
-          for i in $(seq 1 120); do
-            curl -s localhost:8080/api/status | grep -q '"running": false' && break
-            sleep 1
-          done
-          curl -s localhost:8080/api/status
-          echo
-          # 那两个同源文件必须被分到一组
-          curl -s localhost:8080/api/groups | python3 -c "
-          import json, sys
-          d = json.load(sys.stdin)
-          assert d['totalGroups'] == 1, f'期望 1 组，实际 {d[\"totalGroups\"]}'
-          assert d['groups'][0]['count'] == 2, '同一首歌的两个压制应当归为一组'
-          print('冒烟测试通过：', [i['rel'] for i in d['groups'][0]['items']])
-          "
-
-      - name: 失败时打印容器日志
-        if: failure()
-        run: docker logs md
-
   security:
     runs-on: ubuntu-latest
     steps:
@@ -108,47 +45,3 @@ jobs:
         with:
           scan-type: fs
           scanners: secret
-          trivyignores: .trivyignore
-
-      - name: 构建镜像
-        run: docker build -t music-dedupe:scan .
-
-      - name: 镜像漏洞扫描
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: music-dedupe:scan
-          scanners: vuln
-          severity: HIGH,CRITICAL
-
-  publish:
-    # 只在推送 semver 标签时触发（v0.1.0、v1.2.3 等）
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, security]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 提取版本号
-        id: meta
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      - name: 登录 Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: 构建并推送（多架构）
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/music-dedupe:${{ steps.meta.outputs.version }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/music-dedupe:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max

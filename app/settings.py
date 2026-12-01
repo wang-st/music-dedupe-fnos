@@ -5,7 +5,7 @@
   query    改完立刻生效，只是换个过滤条件重新分组
   match    要重跑配对（不用重新解码文件，2 万首约 20-150 秒）
   analyze  改的是指纹本身，必须全量重新分析所有文件（慢）
-  scan     只影响扫描过程，下次扫描时生效
+  scan     只影响运行方式，下次扫描或重新配对时生效
 
 参数表在这里定义一次，前端直接照着渲染表单，加参数不用动前端代码。
 """
@@ -82,6 +82,13 @@ SCHEMA: list[dict] = [
         "help": "同时跑多少个 ffmpeg。0 表示自动（CPU 核数，上限 8）。"
                 "机器还要干别的活就调小。",
     },
+    {
+        "key": "match_jobs", "label": "并行比对数", "scope": "scan",
+        "kind": "plain",
+        "min": 0, "max": 4, "step": 1, "default": 0,
+        "help": "0 表示自动（最多 2 个线程），1 表示串行。少于 200 首时使用串行。"
+                "下次扫描或重新配对时生效。",
+    },
 ]
 
 BY_KEY = {s["key"]: s for s in SCHEMA}
@@ -137,6 +144,7 @@ def save(store, values: dict) -> tuple[dict, set[str]]:
     """写入设置，返回 (最新完整设置, 发生变化的 scope 集合)。"""
     current = load(store)
     changed_scopes: set[str] = set()
+    changed_labels = []
     for k, v in (values or {}).items():
         if k not in BY_KEY:
             continue
@@ -147,7 +155,10 @@ def save(store, values: dict) -> tuple[dict, set[str]]:
         if new != current[k]:
             current[k] = new
             changed_scopes.add(BY_KEY[k]["scope"])
+            changed_labels.append(BY_KEY[k]["label"])
     store.set_meta("settings", json.dumps(current))
+    if changed_labels:
+        store.log(f"已更新设置：{'、'.join(changed_labels)}")
     return current, changed_scopes
 
 

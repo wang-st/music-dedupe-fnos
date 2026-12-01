@@ -1,6 +1,6 @@
 """HTTP 服务：静态页面 + JSON API + 音频流。
 
-只用标准库（加 numpy），镜像因此能压到很小。API 面很窄，不值得为它拖一个 Web 框架进来。
+HTTP 服务使用 Python 标准库。
 """
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import engine
 from . import settings as settings_mod
-from .folders import FolderAccess, FolderError, resolve_scan_roots, within_roots
+from .folders import FolderAccess, FolderError, resolve_scan_roots
 from .scanner import Scanner, build_groups
 from .store import Store
 
@@ -42,18 +43,18 @@ class Config:
         raw = os.environ.get("MUSIC_DIRS", "/music")
         self.roots = [os.path.realpath(p) for p in raw.split(":") if p.strip()]
         self.data_dir = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
-        self.trash_dir = os.path.join(self.data_dir, "trash")
         self.cover_dir = os.path.join(self.data_dir, "covers")
         self.port = int(os.environ.get("PORT", "8080"))
         self.host = os.environ.get("HOST", "0.0.0.0")
         self.token = os.environ.get("AUTH_TOKEN", "").strip()
-        os.makedirs(self.trash_dir, exist_ok=True)
         os.makedirs(self.cover_dir, exist_ok=True)
 
 
 # 1x1 透明 GIF：没有内嵌封面时回这个而不是 404，浏览器才会缓存下来
 BLANK_GIF = base64.b64decode(
     "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+
+LOG_LEVELS = ("", "operation", "warning", "error")
 
 
 def _empty_job() -> dict:
@@ -105,8 +106,6 @@ class App:
             out = {k: self.with_rel(v) for k, v in obj.items()}
             if isinstance(obj.get("path"), str):
                 out["rel"] = self.rel(obj["path"])
-            if isinstance(obj.get("orig_path"), str):
-                out["rel"] = self.rel(obj["orig_path"])
             return out
         return obj
 
@@ -120,7 +119,8 @@ class App:
         """
         try:
             stamp = int(os.path.getmtime(path))
-        except OSError:
+        except OSError as exc:
+            self.store.log(f"无法读取封面文件信息：{exc}", level="error", path=path)
             return None
         cached = os.path.join(self.cfg.cover_dir, f"{tid}-{stamp}.jpg")
         with contextlib.suppress(OSError):
@@ -142,55 +142,47 @@ class App:
                     capture_output=True, timeout=20)
                 if r.returncode == 0 and r.stdout:
                     data = r.stdout
-            except (subprocess.SubprocessError, OSError):
-                data = b""
-            with contextlib.suppress(OSError):
+                # 没有内嵌封面的歌曲属于正常情况，FFmpeg 会返回无输出流。
+                if (r.returncode or r.stderr) and b"does not contain any stream" not in r.stderr:
+                    self.store.log(
+                        engine.tool_diagnostic(f"提取封面：ffmpeg 退出码 {r.returncode}", r.stderr),
+                        level="warning", path=path)
+            except subprocess.TimeoutExpired as exc:
+                self.store.log(engine.tool_diagnostic("提取封面：ffmpeg 执行超时", exc.stderr or b""),
+                               level="warning", path=path)
+            except (subprocess.SubprocessError, OSError) as exc:
+                self.store.log(f"提取封面失败：{exc}", level="warning", path=path)
+            try:
                 tmp = cached + ".part"       # 先写临时文件再改名，别让别人读到半截
                 with open(tmp, "wb") as fh:
                     fh.write(data)
                 os.replace(tmp, cached)
+            except OSError as exc:
+                self.store.log(f"保存封面缓存失败：{exc}", level="error", path=path)
             return data or None
 
     # ------------------------------------------------------------ 删除
 
-    # 挪文件的活儿一律异步：一次选中几百上千首，跨设备移动等于完整的复制+删除，
-    # 同步做完 HTTP 早就超时了（浏览器和反代都不会等那么久）。
-    # 接口收下任务就返回，进度另外查 /api/delete/status。
-
-    def start_delete(self, ids: list[int], permanent: bool) -> bool:
-        return self._start_job("permanent" if permanent else "trash", ids)
-
-    def start_trash_job(self, mode: str, ids: list[int]) -> bool:
-        """回收站的恢复和清空 —— 同样可能是几千个文件，走同一套后台任务。"""
-        if mode == "empty":
-            ids = [r["id"] for r in self.store.list_trash()]
-        return self._start_job(mode, ids)
-
-    def _start_job(self, mode: str, ids: list[int]) -> bool:
+    def start_delete(self, ids: list[int]) -> bool:
         with self.job_lock:
             if self.job["running"]:
                 return False
             self.job = _empty_job()
-            self.job.update(running=True, total=len(ids), mode=mode,
+            self.job.update(running=True, total=len(ids), mode="permanent",
                             started_at=time.time())
-        threading.Thread(target=self._job_worker, args=(mode, ids),
-                         daemon=True).start()
+        threading.Thread(target=self._delete_worker, args=(ids,), daemon=True).start()
         return True
 
     def delete_status(self) -> dict:
         with self.job_lock:
             return dict(self.job, failed=list(self.job["failed"]))
 
-    def _job_worker(self, mode: str, ids: list[int]):
-        one = {
-            "trash": self._trash_one,
-            "permanent": self._remove_one,
-            "restore": self._restore_one,
-            "empty": self._purge_one,
-        }[mode]
+    def _delete_worker(self, ids: list[int]):
         try:
             for tid in ids:
-                size, error = one(tid)
+                size, error = self._remove_one(tid)
+                if error:
+                    self.store.log(f"永久删除失败：{error}", level="error", path=self.store.get_path(tid))
                 with self.job_lock:
                     self.job["done"] += 1
                     if error:
@@ -201,91 +193,30 @@ class App:
                         self.job["removed"] += 1
                         self.job["bytes"] += size
         except Exception as exc:                # 后台线程不能把状态卡在 running
+            error = f"{type(exc).__name__}: {exc}"
+            self.store.log(f"永久删除中断：{error}", level="error")
             with self.job_lock:
-                self.job["error"] = f"{type(exc).__name__}: {exc}"
+                self.job["error"] = error
         finally:
             with self.job_lock:
+                self.store.log(f"永久删除任务结束：成功 {self.job['removed']} / {len(ids)} 项")
                 self.job["running"] = False
                 self.job["finished_at"] = time.time()
-
-    def _trash_one(self, tid: int) -> tuple[int, str | None]:
-        """返回 (释放的字节数, 出错原因)。"""
-        row = self.store.get(tid)
-        if row is None or not self.under_roots(row["path"]):
-            return 0, "路径不在音乐目录内"
-        src = row["path"]
-        if not os.path.exists(src):
-            # 文件早就不在了（外面删掉的，或者这批 id 被重复提交了一次）。
-            # 只标记不在场，别删索引行 —— 删了会连指纹和配对一起没，
-            # 而回收站里可能正躺着这首歌的备份等着恢复。
-            self.store.set_present(tid, False)
-            return 0, None
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        dest = os.path.join(self.cfg.trash_dir,
-                            f"{stamp}-{tid}-{os.path.basename(src)}")
-        try:
-            shutil.move(src, dest)   # 跨设备时 shutil 会自动降级成复制+删除
-        except OSError as exc:
-            return 0, str(exc)
-        self.store.add_trash(tid, src, dest, row["size"], row["title"], row["artist"])
-        # 软删除：保留指纹，恢复时不用重新分析
-        self.store.set_present(tid, False)
-        return row["size"], None
 
     def _remove_one(self, tid: int) -> tuple[int, str | None]:
         row = self.store.get(tid)
         if row is None or not self.under_roots(row["path"]):
             return 0, "路径不在音乐目录内"
+        size, message = row["size"], "永久删除"
         try:
             os.remove(row["path"])
         except FileNotFoundError:
-            pass
+            size, message = 0, "源文件已不存在，清理索引"
         except OSError as exc:
             return 0, str(exc)
         self.store.delete_rows([tid])
-        return row["size"], None
-
-    # 这两个都是「先动文件，成了再销回收站记录」。反过来的话，
-    # 文件没挪成而记录已经没了，那个文件就成了 trash 目录里谁也找不到的孤儿。
-
-    def _restore_one(self, trash_id: int) -> tuple[int, str | None]:
-        row = self.store.get_trash(trash_id)
-        if row is None:
-            return 0, "回收站里没有这一项"
-        dest = row["orig_path"]
-        if not self.under_roots(dest):
-            return 0, "原路径不在音乐目录内"
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        base, ext = os.path.splitext(dest)
-        n = 1
-        while os.path.exists(dest):
-            dest = f"{base}_{n}{ext}"
-            n += 1
-        try:
-            shutil.move(row["trash_path"], dest)
-        except OSError as exc:
-            return 0, str(exc)
-        if row.get("track_id"):
-            in_scope = within_roots(os.path.realpath(dest), self.scanner.roots)
-            self.store.set_present(row["track_id"], in_scope, dest)
-        self.store.pop_trash([trash_id])
-        return row["size"], None
-
-    def _purge_one(self, trash_id: int) -> tuple[int, str | None]:
-        """清空回收站：这才是真正的不可恢复，索引记录也一并删掉。"""
-        row = self.store.get_trash(trash_id)
-        if row is None:
-            return 0, "回收站里没有这一项"
-        try:
-            os.remove(row["trash_path"])
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            return 0, str(exc)
-        self.store.pop_trash([trash_id])
-        if row.get("track_id"):
-            self.store.delete_rows([row["track_id"]])
-        return row["size"], None
+        self.store.log(message, path=row["path"])
+        return size, None
 
 
 def make_handler(app: App):
@@ -319,17 +250,45 @@ def make_handler(app: App):
             self.body(body)
 
         def read_json(self) -> dict:
+            encodings = self.headers.get_all("Transfer-Encoding", [])
+            length = self.headers.get("Content-Length")
+            if encodings:
+                if [value.strip().lower() for value in encodings] != ["chunked"] or length is not None:
+                    raise ValueError("unsupported request framing")
+                raw = self.read_chunked()
+            else:
+                size = int(length or 0)
+                if size < 0:
+                    raise ValueError("negative content length")
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError("incomplete request body")
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(raw or b"{}")
             except ValueError:
                 return {}
-            if n <= 0:
-                return {}
-            try:
-                body = json.loads(self.rfile.read(n) or b"{}")
-            except (json.JSONDecodeError, ValueError):
-                return {}
             return body if isinstance(body, dict) else {}
+
+        def read_chunked(self) -> bytes:
+            body = bytearray()
+            while True:
+                header = self.rfile.readline(65536)
+                digits = header[:-2].partition(b";")[0].rstrip(b" \t")
+                if not header.endswith(b"\r\n") or not re.fullmatch(rb"[0-9A-Fa-f]+", digits):
+                    raise ValueError("invalid chunk length")
+                size = int(digits, 16)
+                if not size:
+                    break
+                chunk = self.rfile.read(size)
+                if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                    raise ValueError("incomplete chunk")
+                body.extend(chunk)
+
+            # 读完可选尾字段，避免 HTTP 长连接把它们当成下一条请求。
+            while (line := self.rfile.readline(65536)) != b"\r\n":
+                if not line.endswith(b"\r\n"):
+                    raise ValueError("incomplete chunk trailers")
+            return bytes(body)
 
         # 下面几个取参数的小工具都不抛异常。地址栏里手敲一个 page=abc
         # 就把请求线程打挂、连接直接断掉，这不叫健壮。
@@ -388,16 +347,21 @@ def make_handler(app: App):
             """兜住路由里的任何意外。
 
             以前一抛异常就是连接直接断（浏览器只看到网络错误，日志里一坨栈），
-            至少得给个 500 和一句人话。详细信息只记服务端日志，不返回给客户端。
+            给客户端返回通用错误，管理员可在日志页查看详细信息。
             """
             try:
                 route()
             except (BrokenPipeError, ConnectionResetError):
                 pass                        # 客户端自己走了，正常现象
             except FolderError as exc:
+                if exc.status >= 403:
+                    app.store.log(str(exc), level="error")
                 self.send_json({"error": str(exc)}, exc.status)
             except Exception as exc:
                 self.log_error("%s: %s", type(exc).__name__, exc)
+                path = urllib.parse.urlsplit(self.path).path
+                if path.startswith("/api/"):
+                    app.store.log(f"{self.command} {path}：{type(exc).__name__}: {exc}", level="error")
                 with contextlib.suppress(OSError):
                     self.send_json({"error": "服务端内部错误"},
                                    HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -459,16 +423,22 @@ def make_handler(app: App):
                     "totalDupes": sum(g["count"] - 1 for g in groups),
                 })
 
-            if path == "/api/tracks":
+            if path in ("/api/tracks", "/api/tracks/failed"):
                 return self.send_json(app.with_rel(app.store.list_tracks(
                     q=(query.get("q") or [""])[0],
                     sort=(query.get("sort") or ["path"])[0],
                     page=self.num(query, "page", 1, lo=1, cast=int),
                     size=self.num(query, "size", 100, lo=1, hi=500, cast=int),
+                    failed_only=path == "/api/tracks/failed",
                 )))
 
-            if path == "/api/trash":
-                return self.send_json({"items": app.with_rel(app.store.list_trash())})
+            if path == "/api/logs":
+                level = (query.get("level") or [""])[0]
+                if level not in LOG_LEVELS:
+                    return self.send_json({"error": "无效的日志类型"}, HTTPStatus.BAD_REQUEST)
+                return self.send_json(app.store.list_logs(
+                    level, self.num(query, "page", 1, lo=1, cast=int),
+                    self.num(query, "size", 50, lo=1, hi=200, cast=int)))
 
             if path == "/api/delete/status":
                 return self.send_json(app.delete_status())
@@ -489,7 +459,11 @@ def make_handler(app: App):
             if not self.authorized(query):
                 return self.send_json({"error": "未授权"}, HTTPStatus.UNAUTHORIZED)
 
-            body = self.read_json()
+            try:
+                body = self.read_json()
+            except (ValueError, OverflowError):
+                self.close_connection = True
+                return self.send_json({"error": "请求体传输格式无效"}, HTTPStatus.BAD_REQUEST)
 
             if path == "/api/scan":
                 ok = app.start_scan(roots=body.get("roots", app.scanner.roots), full=bool(body.get("full")))
@@ -515,6 +489,20 @@ def make_handler(app: App):
                 app.scanner.stop()
                 return self.send_json({"ok": True})
 
+            if path == "/api/logs/delete":
+                ids = self.id_list(body)
+                if not ids:
+                    return self.send_json({"error": "请选择要删除的日志"}, HTTPStatus.BAD_REQUEST)
+                app.store.delete_logs(ids)
+                return self.send_json({"ok": True})
+
+            if path == "/api/logs/clear":
+                level = body.get("level")
+                if level not in LOG_LEVELS:
+                    return self.send_json({"error": "无效的日志类型"}, HTTPStatus.BAD_REQUEST)
+                app.store.clear_logs(level)
+                return self.send_json({"ok": True})
+
             if path == "/api/delete":
                 ids = self.id_list(body)
                 if ids is None:
@@ -523,33 +511,18 @@ def make_handler(app: App):
                 if not ids:
                     return self.send_json({"error": "没有选中任何歌曲"},
                                           HTTPStatus.BAD_REQUEST)
-                permanent = body.get("mode") == "permanent"
-                if not app.start_delete(ids, permanent):
+                # 旧页面或客户端的移入回收站请求不能变成永久删除。
+                if body.get("mode") != "permanent":
+                    return self.send_json({"error": "当前版本只支持永久删除，请刷新页面后确认。"},
+                                          HTTPStatus.BAD_REQUEST)
+                if not app.start_delete(ids):
                     return self.send_json(
                         {"started": False, "error": "上一批删除还没做完"},
                         HTTPStatus.CONFLICT)
                 # 提交即返回，别让客户端等着删完
                 return self.send_json(
-                    {"started": True, "total": len(ids),
-                     "mode": "permanent" if permanent else "trash"},
+                    {"started": True, "total": len(ids), "mode": "permanent"},
                     HTTPStatus.ACCEPTED)
-
-            if path == "/api/trash/restore":
-                ids = self.id_list(body)
-                if ids is None:
-                    return self.send_json({"error": "ids 必须是一组数字"},
-                                          HTTPStatus.BAD_REQUEST)
-                if not app.start_trash_job("restore", ids):
-                    return self.send_json({"started": False, "error": "上一批还没做完"},
-                                          HTTPStatus.CONFLICT)
-                return self.send_json({"started": True, "total": len(ids)},
-                                      HTTPStatus.ACCEPTED)
-
-            if path == "/api/trash/empty":
-                if not app.start_trash_job("empty", []):
-                    return self.send_json({"started": False, "error": "上一批还没做完"},
-                                          HTTPStatus.CONFLICT)
-                return self.send_json({"started": True}, HTTPStatus.ACCEPTED)
 
             self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -648,38 +621,15 @@ def make_handler(app: App):
     return Handler
 
 
-def warn_if_data_not_mounted(cfg: Config):
-    """数据目录没挂出来的话，索引会随容器一起消失 —— 必须在开扫之前就说清楚。
-
-    判断依据是设备号：宿主挂进来的目录（bind mount 或 volume）跟容器根文件系统
-    不在同一个设备上。扫两万首要一个多小时，等升级容器时才发现索引没了就太晚了。
-    """
-    if not os.path.exists("/.dockerenv"):
-        return                       # 不在容器里，用户自己管路径
-    try:
-        if os.stat(cfg.data_dir).st_dev == os.stat("/").st_dev:
-            print("", flush=True)
-            print("=" * 68, flush=True)
-            print(f"  警告：{cfg.data_dir} 没有挂载到宿主机。", flush=True)
-            print("  索引和回收站会随容器一起消失 —— 重建容器时前功尽弃。", flush=True)
-            print("  请加上挂载，例如：  -v ./data:/data", flush=True)
-            print("=" * 68, flush=True)
-            print("", flush=True)
-    except OSError:
-        pass
-
-
 def main():
     cfg = Config()
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
-            raise SystemExit(f"找不到 {tool}，请确认镜像里装了 ffmpeg")
+            raise SystemExit(f"找不到 {tool}，请安装 FFmpeg 并确认它在 PATH 中")
 
     missing = [r for r in cfg.roots if not os.path.isdir(r)]
     if missing:
-        print(f"警告：音乐目录不存在 {missing}，请检查挂载", flush=True)
-
-    warn_if_data_not_mounted(cfg)
+        print(f"警告：音乐目录不存在 {missing}，请检查 MUSIC_DIRS", flush=True)
 
     app = App(cfg)
     httpd = ThreadingHTTPServer((cfg.host, cfg.port), make_handler(app))
@@ -687,8 +637,6 @@ def main():
     print(f"music-dedupe 已启动 → http://{cfg.host}:{cfg.port}", flush=True)
     print(f"  音乐目录: {cfg.roots}", flush=True)
     print(f"  数据目录: {cfg.data_dir}", flush=True)
-    print(f"  回收站: {cfg.trash_dir}（页面上也可以选择永久删除，不进回收站）",
-          flush=True)
     if os.environ.get("SCAN_ON_START", "").lower() in ("1", "true", "yes"):
         try:
             app.start_scan(app.scanner.roots)

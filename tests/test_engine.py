@@ -36,8 +36,11 @@ def test_run_tool_kills_the_process_on_cancel():
 
 
 def test_run_tool_still_honours_timeout():
-    with pytest.raises(subprocess.TimeoutExpired):
-        engine.run_tool(SLEEPER, timeout=0.5)
+    cmd = [sys.executable, "-c",
+           "import sys, time; print('decoder timeout detail', file=sys.stderr, flush=True); time.sleep(30)"]
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        engine.run_tool(cmd, timeout=0.5)
+    assert b"decoder timeout detail" in caught.value.stderr
 
 
 def test_run_tool_returns_output():
@@ -164,8 +167,15 @@ def test_probe_reads_tags(library):
     assert meta["duration"] > 10
 
 
-def test_probe_missing_file_returns_none(tmp_path):
-    assert engine.probe(str(tmp_path / "不存在.mp3")) is None
+@needs_ffmpeg
+@pytest.mark.parametrize(("reader", "tool"), [(engine.probe, "ffprobe"), (engine.decode, "ffmpeg")])
+def test_missing_file_returns_none_with_tool_diagnostics(tmp_path, reader, tool):
+    messages = []
+    path = str(tmp_path / "不存在.mp3")
+    assert reader(path, on_error=messages.append) is None
+    message, = messages
+    assert message.startswith(f"{tool} 退出码 ")
+    assert "No such file or directory" in message
 
 
 @needs_ffmpeg
@@ -179,6 +189,7 @@ def test_probe_garbage_file_returns_none(tmp_path):
 def test_analyze_produces_fingerprint(library):
     out = engine.analyze(str(library / "专辑" / "01.mp3"))
     assert out["error"] is None
+    assert out["decoded"] is True
     assert out["md5"] and out["pcm_md5"]
     assert out["fp"] is not None and len(out["fp"]) > 80
     assert out["chroma"].shape == (12,)
@@ -189,6 +200,7 @@ def test_analyze_respects_min_duration(library):
     """短于阈值的只留元信息，不做指纹，但仍算成功。"""
     out = engine.analyze(str(library / "专辑" / "01.mp3"), min_duration=9999)
     assert out["error"] is None
+    assert not out.get("decoded")
     assert out["fp"] is None
     assert out["duration"] > 0          # 元信息还在，歌曲列表里能看到
 
@@ -241,8 +253,7 @@ def test_retagging_does_not_change_audio_hash(library, tmp_path):
     assert original["pcm_md5"] == changed["pcm_md5"], "音频流应该完全一致"
 
 
-def test_find_pairs_reports_incrementally():
-    """on_pairs 应该分多批交出结果，而不是憋到最后一次性给。"""
+def test_parallel_find_pairs_matches_serial_and_reports_incrementally():
     rng = np.random.default_rng(11)
     n = 900
     ids = list(range(1, n + 1))
@@ -256,17 +267,36 @@ def test_find_pairs_reports_incrementally():
             dur = 100.0 + g * 0.4
             fps[f"base{g}"] = (base, chroma, dur)
         base, chroma, dur = fps[f"base{g}"]
-        fps[i + 1] = base.copy()
+        fps[i + 1] = np.roll(base, i % 3)
         chromas.append(chroma)
         durations.append(dur)
 
-    screens = np.stack([fps[i + 1][:engine.SCREEN_LEN] for i in range(n)])
-    screens = np.pad(screens, ((0, 0), (0, engine.SCREEN_LEN - screens.shape[1])))
+    screens = np.stack([fps[i][:engine.SCREEN_LEN] for i in ids])
+    screen_ok = np.arange(n) % 3 != 2
+    for track_id in ids[2::3]:
+        fps[track_id] = fps[track_id][:200]
+    args = (ids, np.array(durations), np.stack(chromas), screens, screen_ok, fps.get)
+    expected, serial = engine.find_pairs(*args)
     batches = []
-    pairs, _ = engine.find_pairs(
-        ids, np.array(durations), np.stack(chromas),
-        screens.astype(np.uint32), np.zeros(n, dtype=bool),
-        lambda i: fps.get(i), on_pairs=batches.append)
+    pairs, parallel = engine.find_pairs(*args, workers=2, on_pairs=batches.append)
 
+    assert len(pairs) == n
+    assert pairs == expected
+    assert parallel.pairs_screened == serial.pairs_screened > 0
+    assert parallel.pairs_verified == serial.pairs_verified
+    assert parallel.pairs_matched == serial.pairs_matched
     assert len(batches) > 1, "结果应当分批交出，否则用户还是要干等到最后"
-    assert sum(len(b) for b in batches) == len(pairs), "分批交出的总数要跟返回值一致"
+    assert [pair for batch in batches for pair in batch] == pairs
+
+    cancel = threading.Event()
+    saved = []
+
+    def save_and_stop(batch):
+        saved.extend(batch)
+        cancel.set()
+
+    stopped, stats = engine.find_pairs(
+        *args, workers=2, on_pairs=save_and_stop, should_stop=cancel.is_set)
+    assert stats.cancelled
+    assert 0 < len(stopped) < len(expected)
+    assert stopped == saved == expected[:len(stopped)]

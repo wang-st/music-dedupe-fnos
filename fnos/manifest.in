@@ -1,7 +1,7 @@
 appname               = musicdedupe
 version               = @VERSION@
 display_name          = 音乐去重
-desc                  = 按音频内容查找重复音乐，支持不同编码版本比对、试听、手动删除和回收站恢复。扫描结果实时显示，默认按最新发现排序。通过飞牛桌面访问，仅管理员可使用。
+desc                  = 按音频内容查找重复音乐，支持不同编码版本比对、试听和手动永久删除。扫描结果实时显示，默认按最新发现排序。通过飞牛桌面访问，仅管理员可使用。
 source                = thirdparty
 platform              = @PLATFORM@
 maintainer            = wr

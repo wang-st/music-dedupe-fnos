@@ -13,7 +13,11 @@ import hashlib
 import json
 import subprocess
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from itertools import islice
 
 import numpy as np
 
@@ -80,7 +84,14 @@ class Cancelled(Exception):
     """
 
 
-def run_tool(cmd: list[str], timeout: float, cancel=None) -> tuple[int, bytes]:
+def tool_diagnostic(message: str, stderr: bytes = b"") -> str:
+    # 损坏的文件可能产生大量重复报错，保留结尾的 4 KiB 便于排查。
+    detail = stderr[-4096:].decode("utf-8", errors="replace").strip()
+    return f"{message}\n{detail}" if detail else message
+
+
+def run_tool(cmd: list[str], timeout: float, cancel=None, *,
+             on_error: Callable[[str], None] | None = None) -> tuple[int, bytes]:
     """跑 ffmpeg/ffprobe，等待期间响应取消。
 
     subprocess.run 一旦启动就只能等它跑完 —— 解码一首大 FLAC 要几十秒，
@@ -92,7 +103,7 @@ def run_tool(cmd: list[str], timeout: float, cancel=None) -> tuple[int, bytes]:
         deadline = time.monotonic() + timeout
         while True:
             try:
-                out, _err = proc.communicate(timeout=0.2)
+                out, stderr = proc.communicate(timeout=0.2)
             except subprocess.TimeoutExpired:
                 # communicate 支持超时后接着调，缓冲区不会丢
                 if cancel is not None and cancel.is_set():
@@ -101,30 +112,52 @@ def run_tool(cmd: list[str], timeout: float, cancel=None) -> tuple[int, bytes]:
                     raise Cancelled from None
                 if time.monotonic() >= deadline:
                     proc.kill()
-                    proc.communicate()
-                    raise subprocess.TimeoutExpired(cmd, timeout) from None
+                    out, stderr = proc.communicate()
+                    raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=stderr) from None
                 continue
+            if on_error is not None and (proc.returncode or stderr):
+                on_error(tool_diagnostic(f"{cmd[0]} 退出码 {proc.returncode}", stderr))
             return proc.returncode, out
 
 
-def probe(path: str, cancel=None) -> dict | None:
-    """用 ffprobe 取格式信息和标签。"""
+def _read_audio_tool(cmd: list[str], timeout: float, cancel, on_error) -> bytes | None:
     try:
-        code, stdout = run_tool(
-            ["ffprobe", "-v", "error", "-select_streams", "a:0",
-             "-show_entries",
-             "format=duration,bit_rate:format_tags=title,artist,album:"
-             "stream=codec_name,sample_rate,channels,bit_rate",
-             "-of", "json", path],
-            timeout=60, cancel=cancel,
-        )
-        if code != 0:
-            return None
+        code, stdout = run_tool(cmd, timeout, cancel, on_error=on_error)
+        return stdout if code == 0 else None
+    except subprocess.TimeoutExpired as exc:
+        if on_error is not None:
+            on_error(tool_diagnostic(f"{cmd[0]} 执行超时（{timeout} 秒）", exc.stderr or b""))
+    except (subprocess.SubprocessError, OSError) as exc:
+        if on_error is not None:
+            on_error(f"{cmd[0]} 执行失败：{exc}")
+    return None
+
+
+def probe(path: str, cancel=None, *, on_error=None) -> dict | None:
+    """用 ffprobe 取格式信息和标签。"""
+    stdout = _read_audio_tool(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries",
+         "format=duration,bit_rate:format_tags=title,artist,album:"
+         "stream=codec_name,sample_rate,channels,bit_rate",
+         "-of", "json", path],
+        timeout=60, cancel=cancel, on_error=on_error,
+    )
+    if stdout is None:
+        return None
+    try:
         j = json.loads(stdout)
-    except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if on_error is not None:
+            on_error(f"ffprobe 返回的音频信息无法读取：{exc}")
         return None
 
-    s = (j.get("streams") or [{}])[0]
+    streams = j.get("streams")
+    if not streams:
+        if on_error is not None:
+            on_error("ffprobe 未发现音轨")
+        return None
+    s = streams[0]
     f = j.get("format") or {}
     tags = {k.lower(): v for k, v in (f.get("tags") or {}).items()}
 
@@ -149,21 +182,18 @@ def probe(path: str, cancel=None) -> dict | None:
 
 
 def decode(path: str, seconds: int = MAX_ANALYZE_SEC,
-           cancel=None) -> np.ndarray | None:
+           cancel=None, *, on_error=None) -> np.ndarray | None:
     """解码 → 去掉开头静音 → 单声道 11025Hz float32。"""
-    try:
-        code, stdout = run_tool(
-            ["ffmpeg", "-v", "error", "-nostdin", "-i", path,
-             "-map", "0:a:0",
-             "-af", "silenceremove=start_periods=1:start_duration=0:"
-                    "start_threshold=-50dB:detection=peak",
-             "-t", str(int(seconds)),
-             "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
-            timeout=300, cancel=cancel,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return None
-    if code != 0 or len(stdout) < FRAME * 4:
+    stdout = _read_audio_tool(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", path,
+         "-map", "0:a:0",
+         "-af", "silenceremove=start_periods=1:start_duration=0:"
+                "start_threshold=-50dB:detection=peak",
+         "-t", str(int(seconds)),
+         "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+        timeout=300, cancel=cancel, on_error=on_error,
+    )
+    if stdout is None:
         return None
     pcm = np.frombuffer(stdout[: len(stdout) // 4 * 4], dtype="<f4")
     return pcm if np.isfinite(pcm).all() else np.nan_to_num(pcm)
@@ -205,13 +235,13 @@ def fingerprint(pcm: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
 
 
 def analyze(path: str, analyze_seconds: int = MAX_ANALYZE_SEC,
-            min_duration: float = 0, cancel=None) -> dict:
+            min_duration: float = 0, cancel=None, *, on_error=None) -> dict:
     """完整分析一个文件。
 
     异常都收敛成 error 字段，不往外抛 —— 只有 Cancelled 例外，
     被中止的文件不该留下任何结论。
     """
-    meta = probe(path, cancel=cancel)
+    meta = probe(path, cancel=cancel, on_error=on_error)
     if meta is None:
         return {"error": "无法解析"}
 
@@ -229,9 +259,13 @@ def analyze(path: str, analyze_seconds: int = MAX_ANALYZE_SEC,
         out["error"] = None
         return out
 
-    pcm = decode(path, analyze_seconds, cancel=cancel)
+    pcm = decode(path, analyze_seconds, cancel=cancel, on_error=on_error)
     if pcm is None:
         out["error"] = "无法解码"
+        return out
+    out["decoded"] = True
+    if len(pcm) < FRAME:
+        # 静音或采样不足的文件可以正常解码，不能用空 PCM 的哈希判为重复。
         return out
 
     out["pcm_md5"] = hashlib.md5(pcm.tobytes()).hexdigest()
@@ -321,6 +355,7 @@ def find_pairs(
     progress=None,
     on_pairs=None,
     should_stop=None,
+    workers: int = 1,
 ) -> tuple[list[Candidate], MatchStats]:
     """分级流水线找出所有 BER <= ceiling 的配对。
 
@@ -334,6 +369,7 @@ def find_pairs(
 
     on_pairs 会被定期调用，把刚找到的一批配对交出去 —— 大库比对要跑几分钟，
     让用户全程盯着空白页面是不合理的，结果应当边算边出。
+    并行时 load_fp 在工作线程调用，on_pairs 和 progress 仍由调用线程执行。
 
     should_stop 同理：这个循环一跑就是几分钟，不给它一个抬头看信号的机会，
     「停止」按钮在整个比对阶段就是个摆设。中止时已算出的部分照常返回。
@@ -356,72 +392,94 @@ def find_pairs(
     # 预筛窗口由传进来的矩阵决定，滑动范围必须跟完整比对用的是同一个
     w = screens.shape[1] - 2 * screen_off
     screen_ceiling = ceiling + 0.10   # 预筛留余量，避免把真重复挡在门外
-    flushed = 0                       # out 里已经交给 on_pairs 的数量
 
-    for pos in range(n - 1):
-        if should_stop is not None and pos % 32 == 0 and should_stop():
-            stats.cancelled = True
-            break
-        i = order[pos]
-        # 时长窗口：排序后用二分找到窗口右边界
-        limit = dur_sorted[pos] + max(dur_floor, dur_sorted[pos] * dur_tolerance)
-        end = int(np.searchsorted(dur_sorted, limit, side="right"))
-        if end <= pos + 1:
-            if progress and pos % 200 == 0:
-                progress(pos, n)
-            continue
-        cand = order[pos + 1:end]
+    def compare_batch(positions: range) -> tuple[int, list[Candidate], MatchStats]:
+        batch_stats = MatchStats()
+        batch: list[Candidate] = []
+        processed = 0
+        for pos in positions:
+            if should_stop is not None and should_stop():
+                batch_stats.cancelled = True
+                break
+            processed += 1
+            i = order[pos]
+            # 时长窗口：排序后用二分找到窗口右边界
+            limit = dur_sorted[pos] + max(dur_floor, dur_sorted[pos] * dur_tolerance)
+            end = int(np.searchsorted(dur_sorted, limit, side="right"))
+            if end <= pos + 1:
+                continue
+            cand = order[pos + 1:end]
 
-        # 色度粗筛
-        corr = cn[cand] @ cn[i]
-        cand = cand[corr >= chroma_min]
-        if len(cand) == 0:
-            if progress and pos % 200 == 0:
-                progress(pos, n)
-            continue
+            # 色度粗筛
+            corr = cn[cand] @ cn[i]
+            cand = cand[corr >= chroma_min]
+            if len(cand) == 0:
+                continue
 
-        # 短指纹预筛：整批候选 × 所有偏移一次算完
-        usable = cand[screen_ok[cand]]
-        skipped = cand[~screen_ok[cand]]     # 太短没法预筛的直接进完整比对
-        survivors = list(skipped)
+            # 太短没法预筛的直接进完整比对
+            usable = cand[screen_ok[cand]]
+            survivors = list(cand[~screen_ok[cand]])
 
-        if screen_ok[i] and len(usable):
-            block = screens[usable][:, screen_off:screen_off + w]
-            best = None
-            for off in range(-screen_off, screen_off + 1):
-                q = screens[i][screen_off + off: screen_off + off + w]
-                err = popcount((block ^ q) & MASK).sum(axis=1, dtype=np.int64)
-                best = err if best is None else np.minimum(best, err)
-            stats.pairs_screened += len(usable)
-            survivors.extend(usable[(best / (w * BITS)) <= screen_ceiling])
-        elif len(usable):
-            survivors.extend(usable)
+            if screen_ok[i] and len(usable):
+                block = screens[usable][:, screen_off:screen_off + w]
+                windows = np.lib.stride_tricks.sliding_window_view(screens[i], w)
+                # 批量计算多个偏移，减少小数组运算的开销并限制临时数组大小。
+                step = max(1, min(len(windows), 65536 // block.size))
+                best = np.full(len(usable), w * BITS, dtype=np.int32)
+                for off in range(0, len(windows), step):
+                    comparison = block[:, None, :] ^ windows[None, off:off + step, :]
+                    comparison &= MASK
+                    err = popcount(comparison).sum(axis=2, dtype=np.int32).min(axis=1)
+                    np.minimum(best, err, out=best)
+                batch_stats.pairs_screened += len(usable)
+                survivors.extend(usable[(best / (w * BITS)) <= screen_ceiling])
+            elif len(usable):
+                survivors.extend(usable)
 
-        if survivors:
-            fa = load_fp(ids[i])
-            if fa is not None:
-                for j in survivors:
-                    fb = load_fp(ids[j])
-                    if fb is None:
-                        continue
-                    stats.pairs_verified += 1
-                    ber = best_ber(fa, fb, max_offset)
-                    if ber <= ceiling:
-                        stats.pairs_matched += 1
-                        out.append(Candidate(ids[i], ids[j], ber))
+            if survivors:
+                fa = load_fp(ids[i])
+                if fa is not None:
+                    for j in survivors:
+                        fb = load_fp(ids[j])
+                        if fb is None:
+                            continue
+                        batch_stats.pairs_verified += 1
+                        ber = best_ber(fa, fb, max_offset)
+                        if ber <= ceiling:
+                            batch.append(Candidate(ids[i], ids[j], ber))
+        return processed, batch, batch_stats
 
-        if pos % 200 == 0:
-            if progress:
-                progress(pos, n)
-            if on_pairs and len(out) > flushed:
-                on_pairs(out[flushed:])
-                flushed = len(out)
+    if n < 200:
+        workers = 1
+    batch_size = 200 if workers == 1 else 24
+    batches = (range(start, min(start + batch_size, n - 1))
+               for start in range(0, n - 1, batch_size))
+    done = 0
+    executor = ThreadPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()
+    with executor as pool:
+        run_batches = pool.map if pool else map
+        # 限制同时提交的批次数，避免积压任务和延迟停止。
+        while window := list(islice(batches, workers)):
+            if should_stop is not None and should_stop():
+                stats.cancelled = True
+                break
+            for processed, batch, batch_stats in run_batches(compare_batch, window):
+                done += processed
+                stats.pairs_screened += batch_stats.pairs_screened
+                stats.pairs_verified += batch_stats.pairs_verified
+                stats.cancelled |= batch_stats.cancelled
+                out.extend(batch)
+                if on_pairs and batch:
+                    on_pairs(batch)
+                if progress and processed:
+                    progress(done, n)
+            if stats.cancelled:
+                break
 
+    stats.cancelled |= should_stop is not None and should_stop()
     if progress and not stats.cancelled:
         progress(n, n)
-    # 中止时也要把已经找到的交出去，那些配对是算完的，没理由丢
-    if on_pairs and len(out) > flushed:
-        on_pairs(out[flushed:])
+    stats.pairs_matched = len(out)
     stats.seconds = time.perf_counter() - t0
     return out, stats
 

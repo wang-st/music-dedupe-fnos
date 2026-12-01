@@ -5,7 +5,7 @@
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-MUSIC_DIRS=~/Music DATA_DIR=./data PORT=8080 python -m app.server
+MUSIC_DIRS=~/Music DATA_DIR=./data HOST=127.0.0.1 PORT=8080 python -m app.server
 ```
 
 需要系统里有 `ffmpeg` 和 `ffprobe`（`brew install ffmpeg` / `apt install ffmpeg`）。
@@ -50,4 +50,4 @@ mp3 和 flac 解出来的采样值本来就不一样，这正是要测的地方�
 
 ## 提 PR 之前
 
-CI 会跑 lint + 三个 Python 版本的测试 + 多架构镜像构建 + 容器冒烟测试。本地至少确认 `ruff check .` 和 `pytest` 是绿的。
+CI 会运行 Ruff、三个 Python 版本的测试和代码密钥扫描。本地至少确认 `ruff check .` 和 `pytest` 通过。

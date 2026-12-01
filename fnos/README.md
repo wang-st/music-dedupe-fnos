@@ -1,6 +1,6 @@
 # 飞牛原生应用
 
-参考 `minvr-clean` 的 Native 应用结构。目标系统为 fnOS **1.2.1011 及以上**，应用中心依赖 `python312`，不依赖 Docker。作者和分发者为 **wr**，主页为 <https://github.com/wang-st>。
+目标系统为 fnOS **1.2.1011 及以上**，安装前需要在应用中心安装 `python312`。作者和分发者为 **wr**，主页为 <https://github.com/wang-st>。
 
 应用标识为 `musicdedupe`，显示名称为「音乐去重」。两种架构分别生成包：
 
@@ -9,7 +9,7 @@
 
 版本取自根目录 `pyproject.toml`，清单的架构及 checksum 在临时目录生成，不回写模板。
 
-从 [v0.1.2 测试版 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2) 下载对应架构的 FPK 和 `SHA256SUMS.txt`。ARM 包仅支持 ARM64 / aarch64；尚无 ARM 飞牛实机测试结果。
+从 [v0.1.5 测试版 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 x86_64 FPK 和 `SHA256SUMS.txt`。ARM64 测试包仍可在 [v0.1.2 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2) 下载，适用于 aarch64，尚无 ARM 飞牛实机测试结果。
 
 ## 已准备的应用能力
 
@@ -20,7 +20,7 @@
 - 安装使用包内 NumPy 轮子和 FFmpeg/ffprobe，不在 NAS 上编译或访问 PyPI。
 - 默认不自动扫描；页面默认按最新发现排序，仍保留浏览器里的手动排序选择。
 - 安装、升级沿用共享目录中的配置和数据。停止时结束本应用及其 FFmpeg 子进程。
-- 卸载脚本不删除音乐文件、共享目录或回收站。
+- 卸载脚本不删除音乐文件或共享目录。
 
 ## 目录和数据
 
@@ -29,14 +29,13 @@
 | 程序、静态页面、桌面入口 | `${TRIM_APPDEST}` |
 | Python venv、PID、运行日志 | `${TRIM_PKGVAR}` |
 | 上次扫描范围 | SQLite 索引中的 `scan_roots`；旧安装向导配置仍可兼容读取 |
-| SQLite 索引、算法设置、封面、回收站 | `musicdedupe` 共享目录中的 `data/` |
-| 日志 | `${TRIM_PKGVAR}/service.log` |
-
-从 Docker 迁移时，不要让两套服务同时使用一个索引库。此版本不自动移动原 Docker 的数据；音乐目录可继续使用原路径，新数据目录需要自行选择迁移或重新扫描。
+| SQLite 索引、算法设置、应用内日志 | `musicdedupe` 共享目录中的 `data/index.db` |
+| 封面缓存 | 同一共享目录中的 `data/covers/` |
+| 安装和启动诊断、服务输出 | `${TRIM_PKGVAR}/service.log` |
 
 ## 打包前需要的组件
 
-当前锁定 NumPy **2.2.6** 与 FFmpeg **n9.0.2-57-gd838f9f9ae**（2026-11-15 LGPL 构建）。版本、上游 URL 与 SHA-256 保存在 `runtime-lock.json`。两种架构的离线安装、解码与真实音频指纹比对已在 Linux 容器中验证，fnOS 实机仍需单独验收。
+当前锁定 NumPy **2.2.6** 与 FFmpeg **n9.0.2-57-gd838f9f9ae**（2026-11-15 LGPL 构建）。版本、上游 URL 与 SHA-256 保存在 `runtime-lock.json`。
 
 重新准备组件时执行：
 
@@ -103,9 +102,9 @@ python3 fnos/build.py --arch arm
 
 ## 上架前的验证与资料
 
-已准备 x86_64 / ARM64 测试 FPK。运行组件此前在 Linux 容器中完成离线安装与真实音频比对，x86 原生服务流程也完成非 root Linux 容器验证。源码测试及容器验证不能代替飞牛实机验收；尚未在应用市场发布。
+已在 Linux 测试环境验证两种架构的离线安装、解码与音频指纹比对，以及 x86 服务以普通用户运行的流程。x86_64 和 ARM64 FPK 的飞牛实机验收仍待完成。
 
-1. **x86 实机**：fnOS 1.2.1011 安装 `python312`，检查安装、应用内选择并授权目录、桌面访问、试听拖动、扫描中处理结果、删除恢复、停止启动、升级保留数据、卸载保留共享目录。选择器须从飞牛桌面或支持该能力的飞牛客户端打开，普通独立浏览器页可浏览已授权目录。
+1. **x86 实机**：fnOS 1.2.1011 安装 `python312`，检查安装、应用内选择并授权目录、桌面访问、试听拖动、扫描中处理结果、永久删除、停止启动、升级保留数据、卸载保留共享目录。选择器须从飞牛桌面或支持该能力的飞牛客户端打开，普通独立浏览器页可浏览已授权目录。
 2. **ARM 实机**：需要可安装第三方应用的 ARM64 飞牛设备或测试环境，确认该平台提供 `python312`。未测试前不要把 ARM 包描述为已验证。
 3. **应用市场资料**：开发者账号内申请/确认 `musicdedupe` 标识，提供中文简介、详细说明、更新日志、分类及功能截图；已使用发布者提供的图标。
 4. **第三方组件**：补齐两种架构的二进制、许可、来源和对应源码材料。
@@ -117,7 +116,7 @@ python3 fnos/build.py --arch arm
 
 清单声明 `micro_app=true`，资源声明 `trim.file.sharedAccess` 和 `trim.file.path`。前端使用随包提供的官方 `@trimjs/web-app` 0.6.0 SDK，不在运行时从 CDN 下载。服务端经系统 Unix Socket 调用 `trim.file.getSharedAccessibleFolders` 检查目录授权，使用 `trim.file.convertPath` 生成展示路径；`TRIM_API_TOKEN` 仅在后端使用，不落盘、不返回前端。
 
-每次扫描前可添加、移除或下钻选择目录，实际开始扫描后记住选择。重复选择父子目录会合并为父目录范围。Docker/独立运行模式只能选择 `MUSIC_DIRS` 挂载范围内的子目录，不能通过页面扩大部署方授予的访问范围。
+每次扫描前可添加、移除或下钻选择目录，实际开始扫描后记住选择。重复选择父子目录会合并为父目录范围。
 
 0.1.1 x86 测试包包含应用内目录选择、新版界面，以及目录切换的缓存、恢复范围和歌曲列表刷新修复。旧 0.1.0 测试包不包含这些更新；两个版本的测试包都仍需飞牛实机验收。
 
@@ -130,8 +129,8 @@ python3 fnos/build.py --arch arm
 - 后端直接通过 Python 标准库访问系统开放 API，没有引入额外的后端 SDK。调用 `trim.file.getSharedAccessibleFolders` 与 `trim.file.convertPath`，分别使用 `trim.file.sharedAccess`、`trim.file.path` 权限。
 - 算法运行组件为 Python **3.12**、NumPy **2.2.6**、FFmpeg/ffprobe **n9.0.2-57-gd838f9f9ae**。SDK 版本、客户端版本、系统版本分别管理，不能混为同一版本号。
 
-## 目录切换的缓存与恢复行为
+## 目录切换与指纹缓存
 
-每个文件的分析结果记录所用参数签名。更换目录后仍按文件签名判断缓存有效性；旧版数据库没有该字段，升级时保留索引和回收站，但首次扫描所选范围会重新分析一次，之后继续增量扫描。
+每个文件的分析结果记录所用参数签名。更换目录后仍按文件签名判断缓存有效性。旧版数据库缺少参数签名时，升级保留索引，首次扫描所选范围会重新分析一次，之后继续增量扫描。
 
-恢复回收站文件不会扩大当前扫描范围：范围外文件正常恢复到原位置，等以后扫描该位置时再进入结果。当前范围内的恢复仍立即更新列表。切换范围会清空旧列表及选择状态，歌曲列表在扫描中和完成时同步刷新。
+切换范围会清空旧列表及选择状态，歌曲列表在扫描中和完成时同步刷新。

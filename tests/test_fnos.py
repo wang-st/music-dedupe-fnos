@@ -6,8 +6,10 @@ import http.client
 import json
 import socket
 import socketserver
+import sys
 import tempfile
 import threading
+import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -90,6 +92,28 @@ def test_native_installs_without_music_directory(native_paths, monkeypatch):
     assert json.loads(native_paths.config.read_text())["roots"] == []
 
 
+def test_install_step_reports_subprocess_output():
+    command = [sys.executable, "-c", "import sys; sys.exit('依赖无法加载')"]
+    with pytest.raises(RuntimeError, match=r"检查 ffprobe失败（退出码 1）\n依赖无法加载"):
+        native_service.run_install_step("检查 ffprobe", command)
+
+
+def test_service_start_failure_keeps_output_and_exit_code(native_paths, tmp_path, monkeypatch):
+    python = native_paths.venv / "bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    (native_paths.target / "service.py").write_text("import sys\nprint('启动诊断')\nsys.exit(7)\n")
+    installer_log = tmp_path / "install.log"
+    monkeypatch.setenv("TRIM_TEMP_LOGFILE", str(installer_log))
+    monkeypatch.setattr(sys, "argv", ["service.py", "start"])
+
+    assert native_service.main() == 1
+    service_log = native_paths.log.read_text()
+    assert "启动诊断" in service_log
+    assert "[start]" in service_log and "退出码 7" in service_log
+    assert "退出码 7" in installer_log.read_text()
+
+
 class UnixConnection(http.client.HTTPConnection):
     def __init__(self, path):
         super().__init__("localhost", timeout=5)
@@ -112,7 +136,9 @@ def request(socket_path, url, method="GET", headers=None, body=None):
 def test_gateway_requires_nas_administrator(native_gateway, headers):
     path = native_gateway[2]
     assert request(path, PREFIX + "/api/config", headers=headers)[0] == 403
-    assert request(path, PREFIX + "/api/scan", "POST", headers=headers, body="{}")[0] == 403
+    assert request(path, PREFIX + "/api/scan", "POST", headers=headers)[0] == 403
+    assert request(path, PREFIX + "/api/logs", headers=headers)[0] == 403
+    assert request(path, PREFIX + "/api/logs/clear", "POST", headers=headers)[0] == 403
 
 
 def test_gateway_prefix_supports_page_queries_and_post(native_gateway):
@@ -126,9 +152,48 @@ def test_gateway_prefix_supports_page_queries_and_post(native_gateway):
     status, body = request(path, PREFIX + "/api/settings", "POST", headers,
                            json.dumps({"values": {"jobs": 2}}))
     assert status == 200 and json.loads(body)["values"]["jobs"] == 2
+    status, body = request(path, PREFIX + "/api/logs?level=operation", headers=headers)
+    assert status == 200 and json.loads(body)["total"] == 1
     status, body = request(path, PREFIX + "/api/groups?sort=newest&size=1", headers=headers)
     assert status == 200 and json.loads(body)["size"] == 1
     assert not app.scanner.snapshot()["running"]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_gateway_can_permanently_delete_failed_track(native_gateway, chunked):
+    app, music, path = native_gateway
+    broken = music / "broken.mp3"
+    broken.write_bytes(b"not audio")
+    app.store.upsert(str(broken), broken.stat(), {"error": "无法解析"})
+    headers = {"X-Trim-Isadmin": "true", "Content-Type": "application/json"}
+    status, listing = request(path, PREFIX + "/api/tracks/failed", headers=headers)
+    assert status == 200
+    track, = json.loads(listing)["items"]
+    payload = json.dumps({"ids": [track["id"]], "mode": "permanent"}).encode()
+    body = (payload[:8], payload[8:]) if chunked else payload
+
+    status, response = request(path, PREFIX + "/api/delete", "POST", headers, body)
+    assert status == 202, response.decode()
+    assert json.loads(response) == {"started": True, "total": 1, "mode": "permanent"}
+    deadline = time.monotonic() + 5
+    while app.delete_status()["running"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert app.delete_status()["removed"] == 1
+    assert not broken.exists()
+    assert app.store.get(track["id"]) is None
+
+
+def test_gateway_rejects_incomplete_chunked_deletion(native_gateway):
+    app, _, path = native_gateway
+    payload = b'{"ids":[1],"mode":"permanent"}'
+    body = f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\n"
+    headers = {"X-Trim-Isadmin": "true", "Transfer-Encoding": "chunked",
+               "Content-Type": "application/json"}
+    status, response = request(path, PREFIX + "/api/delete", "POST", headers, body)
+    assert status == 400
+    assert json.loads(response) == {"error": "请求体传输格式无效"}
+    assert app.delete_status()["mode"] == ""
 
 
 def test_gateway_prefix_preserves_audio_range_requests(native_gateway):

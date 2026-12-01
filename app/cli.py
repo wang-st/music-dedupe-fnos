@@ -39,7 +39,7 @@ def cmd_scan(args):
     # 命令行给的参数直接写进设置，跟页面共用一份，不会两边打架
     overrides = {k: v for k, v in (
         ("ceiling", args.ceiling), ("dur_tolerance", args.dur_tolerance),
-        ("max_offset", args.max_offset), ("jobs", args.jobs),
+        ("max_offset", args.max_offset), ("jobs", args.jobs), ("match_jobs", args.match_jobs),
         ("analyze_seconds", args.analyze_seconds),
         ("min_duration", args.min_duration), ("threshold", args.threshold),
     ) if v is not None}
@@ -121,7 +121,7 @@ def main():
     s.add_argument("dirs", nargs="+")
     s.add_argument("--full", action="store_true", help="忽略缓存，重新分析所有文件")
     # 下面这些不给默认值：不传就沿用库里已存的设置（也就是页面上调过的那份）
-    for key in ("jobs", "ceiling", "dur_tolerance", "dur_floor", "max_offset",
+    for key in ("jobs", "match_jobs", "ceiling", "dur_tolerance", "dur_floor", "max_offset",
                 "chroma_min", "analyze_seconds", "min_duration", "threshold"):
         spec = settings_mod.BY_KEY[key]
         s.add_argument(f"--{key.replace('_', '-')}", type=float, default=None,
