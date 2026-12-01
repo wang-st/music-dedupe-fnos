@@ -9,7 +9,7 @@
 
 版本取自根目录 `pyproject.toml`，清单的架构及 checksum 在临时目录生成，不回写模板。
 
-从 [v0.1.5 测试版 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 x86_64 FPK 和 `SHA256SUMS.txt`。ARM64 测试包仍可在 [v0.1.2 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2) 下载，适用于 aarch64，尚无 ARM 飞牛实机测试结果。
+从 [v0.1.5 测试版 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 x86_64 或 ARM64 FPK 和 `SHA256SUMS.txt`。ARM64 包适用于 aarch64，尚无 ARM 飞牛实机测试结果。
 
 ## 已准备的应用能力
 

@@ -36,7 +36,7 @@ The UI and docs are in Chinese. Open an issue if you want them translated.
 > 飞牛管理员可以永久删除授权目录里的音乐文件。确认后，文件会直接从磁盘删除，无法通过应用恢复。详见 [安全说明](SECURITY.md)。
 
 1. 在 fnOS 1.2.1011 或更新版本的应用中心安装 `python312`。
-2. x86_64 设备从 [v0.1.5 测试版](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 FPK，再在飞牛应用中心手动安装。ARM64 设备可使用 [v0.1.2 ARM64 测试包](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.2)。
+2. 从 [v0.1.5 测试版](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载对应架构的 FPK，再在飞牛应用中心手动安装。
 3. 以飞牛管理员身份打开桌面上的「音乐去重」，点击「新建扫描」，选择并授权音乐文件夹。
 
 x86_64 和 ARM64 测试包仍待飞牛实机验收。目录授权、应用数据和原生打包见 [飞牛原生应用说明](fnos/README.md)。
