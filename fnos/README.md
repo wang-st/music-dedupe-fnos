@@ -7,7 +7,7 @@
 - `musicdedupe_<版本>_x86.fpk`：Linux x86_64，包括 J4125。
 - `musicdedupe_<版本>_arm.fpk`：Linux ARM64 / aarch64，不包括 ARMv7 / 32 位 ARM。
 
-版本取自根目录 `pyproject.toml`，清单的架构及 checksum 在临时目录生成，不回写模板。
+版本取自根目录 `pyproject.toml`，清单的版本和架构在临时目录生成，checksum 和签名由官方 fnpack 处理，不回写模板。
 
 从 [v0.1.5 测试版 Release](https://github.com/wang-st/music-dedupe-fnos/releases/tag/v0.1.5) 下载 x86_64 或 ARM64 FPK 和 `SHA256SUMS.txt`。ARM64 包适用于 aarch64，尚无 ARM 飞牛实机测试结果。
 
@@ -35,15 +35,17 @@
 
 ## 打包前需要的组件
 
-当前锁定 NumPy **2.2.6** 与 FFmpeg **n9.0.2-57-gd838f9f9ae**（2026-11-15 LGPL 构建）。版本、上游 URL 与 SHA-256 保存在 `runtime-lock.json`。
+当前锁定 NumPy **2.2.6** 与 FFmpeg **n9.0.2-57-gd838f9f9ae** 对应源码（LGPL v3），使用项目专用的精简构建 `musicdedupe-audio`。版本、上游源码 URL 与 SHA-256 保存在 `runtime-lock.json`。
 
-重新准备组件时执行：
+开发机需要 Docker（macOS 可使用 Docker Desktop），并支持运行两个目标架构的 Linux 容器。重新准备组件时执行：
 
 ```bash
 python3 fnos/prepare_runtime.py
 ```
 
-脚本只下载锁定文件，校验 SHA-256 后复制未修改的二进制，并准备许可文本、NumPy sdist、对应 FFmpeg 源码及上游构建脚本。可用 `--cache` 复用下载缓存，或用 `--arch x86` / `--arch arm` 单独准备。
+脚本校验锁定的 FFmpeg 源码和 NumPy 文件，优先复用之前准备的本地文件。通过对应架构的 manylinux 2.28 容器执行 `build_ffmpeg.sh`，不再下载包含完整视频功能的 FFmpeg 二进制。可用 `--cache` 指定下载缓存，或用 `--arch x86` / `--arch arm` 单独准备。
+
+精简构建保留当前扫描所需的音频解码格式、`silenceremove`、PCM 输出、`ffprobe` 的 JSON 元数据及 JPEG/PNG 等封面解码和缩放。禁用网络协议、硬件视频加速、视频专用编解码器以及 ffplay；MP4 中的音轨仍可分析，但不再为普通视频流解码画面生成封面。保留 x86/ARM64 的 CPU SIMD 优化。精简后的二进制仍随 FPK 分发，NAS 安装和升级不需要联网获取 FFmpeg。
 
 运行组件按架构放置在 `fnos/runtime/`，该目录不提交 Git：
 
@@ -63,7 +65,7 @@ fnos/runtime/
     └── SOURCE_INFO.txt
 ```
 
-`ffmpeg` 与 `ffprobe` 应使用适配目标 fnOS 的 Linux ELF64 二进制。优先选择依赖完整、可重分发的构建；仅通过 ELF 架构校验不能证明其动态库在 NAS 上可用，需要实机运行验证。不要使用 macOS 二进制，也不要将 x86 二进制改文件名当作 ARM 版本。
+`ffmpeg` 与 `ffprobe` 是对应目标架构的 Linux ELF64 二进制，静态链接 FFmpeg 自身库，使用系统 glibc（2.28 以上）和 zlib。包内保存 `ffmpeg-buildconf.txt`、链接库记录和精简构建标识。仅通过 ELF 架构校验无法证明所有音频和封面功能均正常，需要进行目标设备测试。旧全量 FFmpeg 运行目录需重新准备。
 
 NumPy 轮子可在能访问 PyPI 的电脑上下载，无须运行目标架构代码：
 
@@ -77,13 +79,24 @@ python3 -m pip download --only-binary=:all: --no-deps \
   numpy==2.2.6 -d fnos/runtime/arm/wheels
 ```
 
-`THIRD_PARTY_NOTICES.txt` 附组件版权和实际许可文本；NumPy 的轮子本身也保留其许可文件。`SOURCE_INFO.txt` 记录每个二进制的版本、下载地址、SHA-256、FFmpeg 构建参数、对应源码地址与所需的重建材料。采用 GPL/LGPL 构建时，应按实际构建的条款提供对应源码，不以一句上游主页链接代替。
+`THIRD_PARTY_NOTICES.txt` 附组件版权和实际许可文本；NumPy 的轮子本身也保留其许可文件。`SOURCE_INFO.txt` 记录二进制 SHA-256、构建镜像和配套源码的来源，具体配置参数保存在 `ffmpeg-buildconf.txt`。开发机的 `sources/` 保留锁定源码、重建脚本和 NumPy sdist，用于单独生成发布附件，不放入 FPK。
 
 这些依赖材料必须随所选组件一起准备，不能沿用 miNVR 的 x86 专用组件充当 ARM 依赖。
 
 ## 生成 FPK
 
-需要 Python 3.11+。打包本身仅用标准库，不运行包内 Linux 二进制，也不需要安装 NumPy。
+需要 Python 3.11+ 和支持应用签名的官方 [fnpack](https://developer.fnnas.com/docs/cli/fnpack)（1.3.4 或更新版本）。将 fnpack 加入 `PATH`，通过 `fnpack build --help` 确认支持签名选项。脚本不运行包内 Linux 二进制，也不需要在打包电脑上安装 NumPy。
+
+正式发布前，从飞牛开发者平台取得开发者证书，并通过 fnpack 导入私钥和证书（以下为示例路径）：
+
+```bash
+fnpack cert import -key ~/developer.key -crt ~/developer.crt
+fnpack cert status
+```
+
+私钥和证书存放在仓库外，不复制进 FPK。`developer.csr` 是证书申请文件，不能代替开发者平台签发的证书。
+
+然后生成签名包：
 
 ```bash
 # 同时生成 x86_64 和 ARM64 包
@@ -96,7 +109,19 @@ python3 fnos/build.py --arch x86
 python3 fnos/build.py --arch arm
 ```
 
+仅用于本地调试时，可显式跳过签名：
+
+```bash
+python3 fnos/build.py --arch x86 --nosign
+```
+
+无签名包不能提交应用市场。
+
 默认输出到 `dist/fnos/`，也可用 `--runtime-dir` 指定运行组件目录、`--output` 指定产物目录。脚本会先检查所有目标架构的输入；缺依赖时不生成声称支持该架构的包。
+
+打包同时生成一个独立的 `musicdedupe_<版本>_third-party-sources.tar.gz` 附件，两个架构共用。正式发布时将该附件与 FPK 上传到同一版本的 Release，并确认 FPK 内 `runtime/SOURCE_INFO.txt` 记录的源码下载地址可访问。安装用户只需下载对应架构的 FPK，无须下载源码附件；许可文本及配套源码获取说明仍保留在 FPK 中。
+
+脚本为每个架构生成独立的临时项目目录，包含 `manifest`、`app/`、`app/ui/`、`cmd/`、`config/`、`wizard/` 及两个顶层图标，并在该目录调用 `fnpack build`。安装后的应用代码与运行组件布局不变。
 
 应用使用发布者提供的 64×64 / 256×256 PNG 图标，原样保存在 `fnos/ui/images/icon_64.png` 和 `icon_256.png`。打包时同时用于桌面入口和 FPK 的 `ICON.PNG` / `ICON_256.PNG`，无需生成或缩放。
 
@@ -108,7 +133,7 @@ python3 fnos/build.py --arch arm
 2. **ARM 实机**：需要可安装第三方应用的 ARM64 飞牛设备或测试环境，确认该平台提供 `python312`。未测试前不要把 ARM 包描述为已验证。
 3. **应用市场资料**：开发者账号内申请/确认 `musicdedupe` 标识，提供中文简介、详细说明、更新日志、分类及功能截图；已使用发布者提供的图标。
 4. **第三方组件**：补齐两种架构的二进制、许可、来源和对应源码材料。
-5. **审核**：使用提交时的官方工具和平台要求校验 FPK；源工程的组包脚本不能代替应用市场审核。生命周期和包结构参考 miNVR，需结合设备和开发者后台确认。
+5. **签名与审核**：使用官方 fnpack 生成带开发者签名的 FPK，再按应用市场提交要求完成审核；本地打包成功不能代替实机验收和应用市场审核。
 
 发布者主页为 <https://github.com/wang-st>，原生应用源码与反馈仓库为 <https://github.com/wang-st/music-dedupe-fnos>。应用内「关于」提供赞赏码、作者主页与问题/建议入口。尚未提交应用市场；0.1.2 x86_64 / ARM64 测试包已包含「关于」、赞赏码、作者主页与新仓库反馈入口，仍需飞牛实机验收。
 

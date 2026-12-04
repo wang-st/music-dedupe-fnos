@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""按 minvr-clean 的双层 tar 格式生成两个架构独立的 FPK。"""
+"""使用官方 fnpack 生成两个架构独立的 FPK。"""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
+import json
 import shutil
 import struct
-import tarfile
+import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
@@ -21,15 +21,22 @@ def main():
     parser.add_argument("--arch", choices=["both", *ARCHES], default="both")
     parser.add_argument("--runtime-dir", type=Path, default=ROOT / "fnos/runtime")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/fnos")
+    parser.add_argument("--nosign", action="store_true", help="仅用于本地调试，不进行开发者签名。")
     args = parser.parse_args()
+    fnpack = shutil.which("fnpack")
+    if not fnpack:
+        raise ValueError("找不到 fnpack，请先安装飞牛官方打包工具并加入 PATH。")
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     arches = list(ARCHES) if args.arch == "both" else [args.arch]
     for arch in arches:
         validate_runtime(args.runtime_dir / arch, arch)
     args.output.mkdir(parents=True, exist_ok=True)
+    source_archive = args.output / f"musicdedupe_{version}_third-party-sources"
+    print(shutil.make_archive(str(source_archive), "gztar",
+                              root_dir=args.runtime_dir / arches[0], base_dir="sources"))
     for arch in arches:
         output = args.output / f"musicdedupe_{version}_{arch}.fpk"
-        build(arch, version, args.runtime_dir / arch, output)
+        build(fnpack, arch, version, args.runtime_dir / arch, output, args.nosign)
         print(output)
 
 
@@ -52,51 +59,63 @@ def validate_runtime(runtime, arch):
         path = runtime / name
         if not path.is_file() or not path.read_text().strip():
             raise ValueError(f"缺少 {path}，发布包必须附第三方许可及对应源码信息。")
+    lock = json.loads((ROOT / "fnos/runtime-lock.json").read_text())
+    components = runtime / "components.json"
+    if (not components.is_file()
+            or json.loads(components.read_text()).get("ffmpeg_profile") != lock["ffmpeg_profile"]):
+        raise ValueError(f"{runtime} 尚未准备精简版 FFmpeg，请运行 fnos/prepare_runtime.py。")
+    sources = [item["name"] for item in lock["files"] if item["name"].endswith(".tar.gz")]
+    for name in [*sources, "build_ffmpeg.sh"]:
+        if not (runtime / "sources" / name).is_file():
+            raise ValueError(f"缺少 {runtime}/sources/{name}，无法单独发布对应源码。")
 
 
-def build(arch, version, runtime, output):
+def build(fnpack, arch, version, runtime, output, nosign):
     with tempfile.TemporaryDirectory(prefix="musicdedupe-fpk-") as temp:
-        stage = Path(temp)
-        payload = stage / "payload"
-        payload.mkdir()
-        shutil.copytree(ROOT / "app", payload / "backend/app",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
-        shutil.copytree(runtime, payload / "runtime")
-        shutil.copyfile(ROOT / "fnos/requirements.txt", payload / "runtime/requirements.txt")
-        shutil.copyfile(ROOT / "fnos/service.py", payload / "service.py")
-        for name in ("LICENSE", "NOTICE"):
-            shutil.copyfile(ROOT / name, payload / name)
-        shutil.copyfile(ROOT / "fnos/PRIVACY.md", payload / "PRIVACY.md")
-        for name in ("cmd", "config", "wizard", "ui"):
-            shutil.copytree(ROOT / "fnos" / name, stage / name)
-        for script in (stage / "cmd").iterdir():
-            script.chmod(0o755)
-        for name in ("ui", "config"):
-            shutil.copytree(stage / name, payload / name)
-        for size, name in ((64, "ICON.PNG"), (256, "ICON_256.PNG")):
-            shutil.copyfile(stage / f"ui/images/icon_{size}.png", stage / name)
-        for name in ("ffmpeg", "ffprobe"):
-            (payload / "runtime/bin" / name).chmod(0o755)
-        archive = stage / "app.tgz"
-        archive_tree(payload, archive)
-        checksum = hashlib.md5(archive.read_bytes()).hexdigest()
-        manifest = (ROOT / "fnos/manifest.in").read_text()
-        for key, value in (("VERSION", version), ("PLATFORM", arch), ("CHECKSUM", checksum)):
-            manifest = manifest.replace(f"@{key}@", value)
-        (stage / "manifest").write_text(manifest)
-        with tarfile.open(output, "w:gz") as fpk:
-            for name in ("manifest", "ICON.PNG", "ICON_256.PNG", "cmd", "config", "ui", "wizard", "app.tgz"):
-                fpk.add(stage / name, arcname=name)
+        stage = Path(temp) / "musicdedupe"
+        prepare_stage(stage, arch, version, runtime)
+        command = [fnpack, "build"]
+        if nosign:
+            command.append("--nosign")
+        subprocess.run(command, cwd=stage, check=True)
+        packages = [*stage.glob("*.fpk"), *stage.parent.glob("*.fpk")]
+        if len(packages) != 1:
+            raise ValueError("fnpack 未生成唯一的 FPK 文件。")
+        shutil.move(packages[0], output)
 
 
-def archive_tree(source, output):
-    with tarfile.open(output, "w:gz") as archive:
-        for path in sorted(source.iterdir()):
-            archive.add(path, arcname=path.name)
+def prepare_stage(stage, arch, version, runtime):
+    payload = stage / "app"
+    payload.mkdir(parents=True)
+    shutil.copytree(ROOT / "app", payload / "backend/app",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+    shutil.copytree(runtime, payload / "runtime", ignore=shutil.ignore_patterns("sources"))
+    with (payload / "runtime/SOURCE_INFO.txt").open("a") as info:
+        info.write("\nCorresponding source archive (distributed separately from the FPK):\n"
+                   f"https://github.com/wang-st/music-dedupe-fnos/releases/download/v{version}/"
+                   f"musicdedupe_{version}_third-party-sources.tar.gz\n")
+    shutil.copyfile(ROOT / "fnos/requirements.txt", payload / "runtime/requirements.txt")
+    shutil.copyfile(ROOT / "fnos/service.py", payload / "service.py")
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(ROOT / name, payload / name)
+    shutil.copyfile(ROOT / "fnos/PRIVACY.md", payload / "PRIVACY.md")
+    for name in ("cmd", "config", "wizard"):
+        shutil.copytree(ROOT / "fnos" / name, stage / name)
+    shutil.copytree(ROOT / "fnos/ui", payload / "ui")
+    for script in (stage / "cmd").iterdir():
+        script.chmod(0o755)
+    for size, name in ((64, "ICON.PNG"), (256, "ICON_256.PNG")):
+        shutil.copyfile(payload / f"ui/images/icon_{size}.png", stage / name)
+    for name in ("ffmpeg", "ffprobe"):
+        (payload / "runtime/bin" / name).chmod(0o755)
+    manifest = (ROOT / "fnos/manifest.in").read_text()
+    for key, value in (("VERSION", version), ("PLATFORM", arch)):
+        manifest = manifest.replace(f"@{key}@", value)
+    (stage / "manifest").write_text(manifest)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise SystemExit(str(exc)) from exc

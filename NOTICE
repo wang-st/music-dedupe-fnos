@@ -5,8 +5,8 @@ music-dedupe 本身按 MIT 许可发布，见 LICENSE。
 原生 FPK 随包分发 FFmpeg/ffprobe 和 NumPy。本项目通过子进程调用 FFmpeg 和 ffprobe。
 具体版本、构建许可、版权声明和
 对应源码信息以包内 runtime/THIRD_PARTY_NOTICES.txt、runtime/SOURCE_INFO.txt
-及 NumPy 轮子附带的许可文件为准。准备发布组件时必须保留实际构建所需的许可与
-源码材料；项目本身的 MIT 许可不能代替这些第三方组件的许可。
+及 NumPy 轮子附带的许可文件为准。对应源码和构建脚本作为独立发布附件提供，
+不随 FPK 安装。项目本身的 MIT 许可不能代替这些第三方组件的许可。
 
 FFmpeg 许可说明见 https://ffmpeg.org/legal.html 。
 
